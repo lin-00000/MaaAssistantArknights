@@ -1,6 +1,8 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
+#include <future>
 #include <memory>
 #include <optional>
 
@@ -26,6 +28,11 @@ public:
     ~SidecarClient();
 
     bool enabled() const { return m_worker != nullptr; }
+
+    bool battle_active() const;
+    std::chrono::milliseconds battle_timeout() const;
+    std::future<std::optional<json::value>> request_battle_plan(json::value data, bool replan);
+    void cancel_battle_plan();
 
     void reset_run();
     void ensure_run_started();

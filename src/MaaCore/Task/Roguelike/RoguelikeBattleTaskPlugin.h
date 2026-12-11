@@ -1,5 +1,6 @@
 #pragma once
 
+#include <future>
 #include <optional>
 #include <queue>
 #include <stack>
@@ -57,6 +58,54 @@ protected:
     };
 
     bool do_best_deploy();
+
+    struct SidecarHandCard
+    {
+        battle::OperNameTag oper;
+        bool available;
+        bool cooling;
+        bool affordable;
+        int cost;
+        int elite;
+        bool operator==(const SidecarHandCard&) const = default;
+    };
+
+    struct SidecarObservation
+    {
+        std::map<size_t, SidecarHandCard> hand;
+        std::map<Point, battle::OperNameTag> occupied;
+        bool dp_known = false;
+        bool operator==(const SidecarObservation&) const = default;
+    };
+
+    struct SidecarBattle
+    {
+        std::future<std::optional<json::value>> pending;
+        std::chrono::steady_clock::time_point deadline, next_probe;
+        std::optional<std::pair<battle::OperNameTag, Point>> issued_deploy;
+        unsigned still_in_hand = 0;
+        int64_t epoch = 0;
+        int ttl_ms = 0;
+        SidecarObservation sent;
+        std::unordered_set<battle::OperNameTag> continuous_hand;
+        std::string native_action;
+        bool capture_native = false;
+        bool retry = false;
+    };
+
+    SidecarBattle m_sidecar_battle;
+    bool sample_sidecar_battle() const;
+    bool update_battle_hand(const cv::Mat& image, bool read_cost);
+    void observe_sidecar_hand();
+    bool confirm_sidecar_deploy();
+    bool tick_sidecar_battle(std::optional<int> dp, std::optional<int> kills);
+    bool apply_sidecar_battle(const json::value& reply, std::optional<int> dp, std::optional<int> kills);
+    bool sidecar_tile_allowed(
+        const battle::DeploymentOper& oper,
+        Point tile,
+        battle::DeployDirection direction,
+        std::optional<int> kills) const;
+    void record_native_deploy(const battle::OperNameTag& oper, Point tile, battle::DeployDirection direction);
     enum class MonthlySquadStep
     {
         None,       // 交给普通部署

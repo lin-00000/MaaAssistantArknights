@@ -96,6 +96,8 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
         }
     }
     // 通知战斗结束，无论成功与否
+    m_config->sidecar.cancel_battle_plan();
+    m_sidecar_battle = SidecarBattle {};
     auto info = basic_info_with_what("RoguelikeCombatEnd");
     callback(AsstMsg::SubTaskExtraInfo, info);
     return true;
@@ -334,7 +336,9 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
     for (const auto& info : m_retreat_plan) {
         if (m_kills >= info.kill_lower_bound && m_kills <= info.kill_upper_bound) {
             if (m_used_tiles.contains(info.location)) {
-                retreat_oper(info.location);
+                if (retreat_oper(info.location) && m_sidecar_battle.capture_native) {
+                    m_sidecar_battle.native_action = "retreat " + info.location.to_string();
+                }
                 Log.info("retreat operator");
                 return true;
             }
@@ -418,8 +422,10 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
                          << "but now waiting for cost.";
                 return true;
             }
-            deploy_oper(deploy_plan.role, deploy_plan.oper_name, deploy_plan.placed, deploy_plan.direction);
             battle::OperNameTag oper_tag { deploy_plan.role, deploy_plan.oper_name };
+            if (deploy_oper(deploy_plan.role, deploy_plan.oper_name, deploy_plan.placed, deploy_plan.direction)) {
+                record_native_deploy(oper_tag, deploy_plan.placed, deploy_plan.direction);
+            }
             // 防止滑动丢失(有些物体比如鸟笼没有方向),点一下右下角费用那里
             asst::BattleHelper::cancel_oper_selection();
             // 开始计时
@@ -582,6 +588,7 @@ void asst::RoguelikeBattleTaskPlugin::configure_skill_usage(
 
 bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Mat& image_prev)
 {
+    m_sidecar_battle.capture_native = false;
     check_drone_tiles();
 
     // TODO: move this to controller
@@ -624,11 +631,17 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
     }
     pre_battlefield = m_battlefield_opers;
 
-    if (!update_deployment(false, image)) {
+    const bool sample = sample_sidecar_battle();
+    // Skills and timed retreats above can change the hand and DP after the loop screenshot.
+    const cv::Mat observation_image = sample ? ctrler()->get_image() : image;
+    if (!update_battle_hand(observation_image, sample)) {
         return false;
     }
-    update_cost(image, image_prev);
-    update_kills(image, image_prev);
+    const bool dp_known = update_cost(observation_image, sample ? cv::Mat() : image_prev);
+    const bool kills_known = update_kills(observation_image, sample ? cv::Mat() : image_prev);
+    if (m_sidecar_battle.issued_deploy && confirm_sidecar_deploy()) {
+        return true;
+    }
 
     std::unordered_set<std::string> cur_cooling;
     size_t cur_available_count = 0;   // without drones
@@ -655,6 +668,12 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
         return false;
     case MonthlySquadStep::None:
         break;
+    }
+
+    if (sample && tick_sidecar_battle(
+                      dp_known ? std::optional(m_cost) : std::nullopt,
+                      kills_known ? std::optional(m_kills) : std::nullopt)) {
+        return true;
     }
 
     if (do_best_deploy()) { // 这是新的部署逻辑，更加精确
@@ -696,7 +715,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
 
         Log.info("To path", m_cur_home_index);
 
-        if (!update_deployment(false, image, true)) {
+        if (!sample && !update_battle_hand(image, true)) {
             return false;
         }
 
@@ -718,7 +737,9 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
         }
         const auto& [placed_loc, direction] = *best_loc_opt;
 
-        deploy_oper(best_oper.role, best_oper.name, placed_loc, direction);
+        if (deploy_oper(best_oper.role, best_oper.name, placed_loc, direction)) {
+            record_native_deploy({ best_oper.role, best_oper.name }, placed_loc, direction);
+        }
         postproc_of_deployment_conditions(best_oper, placed_loc, direction);
 
         battle::OperNameTag oper_tag { best_oper.role, best_oper.name };
@@ -969,6 +990,8 @@ void asst::RoguelikeBattleTaskPlugin::all_melee_retreat()
 void asst::RoguelikeBattleTaskPlugin::clear()
 {
     BattleHelper::clear();
+    m_config->sidecar.cancel_battle_plan();
+    m_sidecar_battle = SidecarBattle {};
     m_stage_name.clear();
 
     m_homes.clear();

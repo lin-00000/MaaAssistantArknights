@@ -186,6 +186,8 @@ struct SidecarClient::Worker
 
     unsigned short port;
     bool active;
+    bool battle_active;
+    std::atomic_uint64_t battle_generation = 0;
     std::shared_ptr<Run> current;
     std::mutex mutex;
     std::condition_variable ready;
@@ -193,9 +195,10 @@ struct SidecarClient::Worker
     bool stopping = false;
     std::thread thread;
 
-    Worker(unsigned short port_, bool active_) :
+    Worker(unsigned short port_, bool active_, bool battle_active_) :
         port(port_),
         active(active_),
+        battle_active(battle_active_),
         thread([this] { work(); })
     {
     }
@@ -247,15 +250,22 @@ struct SidecarClient::Worker
     }
 };
 
+static bool active_mode(const char* name)
+{
+    char mode[16];
+    const auto length = GetEnvironmentVariableA(name, mode, sizeof(mode));
+    return length && length < sizeof(mode) && std::string_view(mode, length) == "active";
+}
+
 SidecarClient::SidecarClient()
 {
     if (auto port = sidecar_port()) {
-        char mode[16];
-        auto length = GetEnvironmentVariableA("MAA_AI_SIDECAR_MODE", mode, sizeof(mode));
-        bool active = length < sizeof(mode) && length && std::string_view(mode, length) == "active";
+        const bool active = active_mode("MAA_AI_SIDECAR_MODE");
+        const bool battle = active && active_mode("MAA_AI_SIDECAR_BATTLE_MODE");
         try {
-            m_worker = std::make_unique<Worker>(port, active);
-            LogInfo << "Sidecar enabled" << port << (active ? "active" : "shadow") << sidecar_timeout().count();
+            m_worker = std::make_unique<Worker>(port, active, battle);
+            LogInfo << "Sidecar enabled" << port << (active ? "active" : "shadow") << sidecar_timeout().count()
+                    << "battle" << (battle ? "active" : "shadow");
         }
         catch (const std::exception& e) {
             LogWarn << "Sidecar startup failed" << e.what();
@@ -265,9 +275,67 @@ SidecarClient::SidecarClient()
 
 SidecarClient::~SidecarClient() = default;
 
+bool SidecarClient::battle_active() const
+{
+    return m_worker && m_worker->battle_active;
+}
+
+std::chrono::milliseconds SidecarClient::battle_timeout() const
+{
+    return sidecar_timeout();
+}
+
+void SidecarClient::cancel_battle_plan()
+{
+    if (m_worker) {
+        ++m_worker->battle_generation;
+    }
+}
+
+std::future<std::optional<json::value>> SidecarClient::request_battle_plan(json::value data, bool replan)
+{
+    ensure_run_started();
+    if (!m_worker || !m_worker->current) {
+        return {};
+    }
+    const auto deadline = std::chrono::steady_clock::now() + battle_timeout();
+    const auto generation = ++m_worker->battle_generation;
+    auto promise = std::make_shared<std::promise<std::optional<json::value>>>();
+    auto future = promise->get_future();
+    if (!m_worker->submit([worker = m_worker.get(),
+                           run = m_worker->current,
+                           data = std::move(data),
+                           replan,
+                           deadline,
+                           generation,
+                           promise]() mutable {
+            auto expired = [&] {
+                return generation != worker->battle_generation || std::chrono::steady_clock::now() >= deadline;
+            };
+            if (run->id.empty() || expired()) {
+                promise->set_value(std::nullopt);
+                return;
+            }
+            data["run_id"] = run->id;
+            data["request_id"] = std::to_string(++run->sequence);
+            auto reply = sidecar_post(worker->port, replan ? L"/v1/battle/replan" : L"/v1/battle/plan", data);
+            if (expired()) {
+                reply.reset();
+            }
+            else if (!reply) {
+                LogWarn << "Sidecar battle request unavailable" << run->id << run->sequence;
+            }
+            promise->set_value(std::move(reply));
+        })) {
+        return {};
+    }
+    return future;
+}
+
 void SidecarClient::reset_run()
 {
     if (m_worker) {
+        cancel_battle_plan();
         m_worker->current.reset();
     }
 }
@@ -413,6 +481,25 @@ std::optional<size_t> SidecarClient::decide_macro(
 #else
 namespace asst
 {
+bool SidecarClient::battle_active() const
+{
+    return false;
+}
+
+std::chrono::milliseconds SidecarClient::battle_timeout() const
+{
+    return std::chrono::milliseconds::zero();
+}
+
+void SidecarClient::cancel_battle_plan()
+{
+}
+
+std::future<std::optional<json::value>> SidecarClient::request_battle_plan(json::value, bool)
+{
+    return {};
+}
+
 struct SidecarClient::Worker
 {
 };
