@@ -19,11 +19,11 @@ bool asst::RoguelikeSettlementTaskPlugin::verify(AsstMsg msg, const json::value&
     const bool report_settlement = mode == RoguelikeMode::Exp || mode == RoguelikeMode::BlackFlowBabyAnimal;
     if (task_name.ends_with("Roguelike@GamePass")) {
         m_game_pass = true;
-        return report_settlement;
+        return report_settlement || m_config->sidecar.enabled();
     }
     else if (task_name.ends_with("Roguelike@MissionFailedFlag2")) {
         m_game_pass = false;
-        return report_settlement;
+        return report_settlement || m_config->sidecar.enabled();
     }
     else {
         return false;
@@ -33,6 +33,17 @@ bool asst::RoguelikeSettlementTaskPlugin::verify(AsstMsg msg, const json::value&
 bool asst::RoguelikeSettlementTaskPlugin::_run()
 {
     LogTraceFunction;
+    const auto sync_settlement = [&](int floor) {
+        if (m_config->sidecar.enabled()) {
+            m_config->sidecar.sync_run(m_game_pass, floor);
+            m_config->sidecar.reset_run();
+        }
+    };
+    const auto mode = m_config->get_mode();
+    if (mode != RoguelikeMode::Exp && mode != RoguelikeMode::BlackFlowBabyAnimal) {
+        sync_settlement(-1);
+        return true;
+    }
     const auto& task = Task.get("RoguelikeSettlementConfirm");
     auto json_msg = basic_info_with_what("RoguelikeSettlement");
     json_msg["details"]["game_pass"] = m_game_pass;
@@ -49,6 +60,7 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
     if (!wait_for_whole_page()) {
         Log.error(__FUNCTION__, "wait for whole page failed");
         save_img(ctrler()->get_image(), utils::path("debug") / utils::path("roguelike"), "Page2_Error");
+        sync_settlement(-1);
         return true;
     }
     sleep(task->post_delay);
@@ -58,6 +70,9 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
         save_img(image, utils::path("achievement") / utils::path("roguelike"), "Page2");
     }
     get_settlement_info(json_msg, image);
+    if (m_config->sidecar.enabled()) {
+        sync_settlement(json_msg.get("details", "floor", -1));
+    }
     callback(AsstMsg::SubTaskExtraInfo, json_msg);
     return true;
 }

@@ -214,6 +214,15 @@ std::optional<std::string> asst::RoguelikeStageEncounterTaskPlugin::handle_singl
                 }
             }
 
+            if (m_config->sidecar.enabled()) {
+                std::vector<SidecarClient::Candidate> candidates;
+                for (size_t i = 0; i < m_option_list.size(); ++i) {
+                    if (m_option_list[i].enabled) {
+                        candidates.push_back({ i + 1, m_option_list[i].text });
+                    }
+                }
+                choice = m_config->sidecar.decide_macro("encounter", std::move(candidates), choice, event.name);
+            }
             if (choice == 0) {
                 Log.error(
                     std::format(
