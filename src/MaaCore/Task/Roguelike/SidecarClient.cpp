@@ -1,0 +1,378 @@
+#include "SidecarClient.h"
+
+#ifdef _WIN32
+#include "MaaUtils/SafeWindows.hpp"
+
+#include <winhttp.h>
+
+#include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <future>
+#include <mutex>
+#include <optional>
+#include <string_view>
+#include <thread>
+
+#include <meojson/json.hpp>
+
+#include "Utils/Logger.hpp"
+
+namespace asst
+{
+using namespace std::chrono_literals;
+
+static unsigned short sidecar_port()
+{
+    char buffer[256];
+    auto length = GetEnvironmentVariableA("MAA_AI_SIDECAR_URL", buffer, sizeof(buffer));
+    if (!length) {
+        return 0;
+    }
+    if (length < sizeof(buffer)) {
+        std::string_view url(buffer, length);
+        if (url.ends_with('/')) {
+            url.remove_suffix(1);
+        }
+        for (std::string_view base : { "http://127.0.0.1", "http://localhost" }) {
+            if (url == base) {
+                return 80;
+            }
+            if (!url.starts_with(base) || url.substr(base.size(), 1) != ":") {
+                continue;
+            }
+            auto port_text = url.substr(base.size() + 1);
+            unsigned short port = 0;
+            auto [end, ec] = std::from_chars(port_text.data(), port_text.data() + port_text.size(), port);
+            if (ec == std::errc() && end == port_text.data() + port_text.size() && port != 0) {
+                return port;
+            }
+        }
+    }
+    LogWarn << "Invalid sidecar URL, expected a loopback HTTP origin";
+    return 0;
+}
+
+static std::chrono::milliseconds sidecar_timeout()
+{
+    static const auto timeout = [] {
+        constexpr auto default_timeout = 15'000ms;
+        char buffer[64];
+        SetLastError(ERROR_SUCCESS);
+        auto length = GetEnvironmentVariableA("MAA_AI_SIDECAR_TIMEOUT_MS", buffer, sizeof(buffer));
+        if (!length && GetLastError() == ERROR_ENVVAR_NOT_FOUND) {
+            return default_timeout;
+        }
+        if (length && length < sizeof(buffer)) {
+            int value = 0;
+            auto [end, ec] = std::from_chars(buffer, buffer + length, value);
+            if (ec == std::errc() && end == buffer + length && value >= 500 && value <= 60'000) {
+                return std::chrono::milliseconds(value);
+            }
+        }
+        LogWarn << "Invalid MAA_AI_SIDECAR_TIMEOUT_MS, expected 500..60000 ms, using 15000 ms";
+        return default_timeout;
+    }();
+    return timeout;
+}
+
+static std::optional<json::value> sidecar_post(unsigned short port, const wchar_t* path, const json::value& payload)
+{
+    using Handle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
+    constexpr DWORD limit = 65'536;
+    auto body = payload.to_string();
+    if (body.size() > limit) {
+        return std::nullopt;
+    }
+    Handle session(WinHttpOpen(L"MaaCore", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0), WinHttpCloseHandle);
+    if (!session || !WinHttpSetTimeouts(session.get(), 500, 500, 500, static_cast<int>(sidecar_timeout().count()))) {
+        return std::nullopt;
+    }
+    Handle connection(WinHttpConnect(session.get(), L"127.0.0.1", port, 0), WinHttpCloseHandle);
+    if (!connection) {
+        return std::nullopt;
+    }
+    Handle request(
+        WinHttpOpenRequest(connection.get(), L"POST", path, nullptr, nullptr, nullptr, 0),
+        WinHttpCloseHandle);
+    DWORD flags = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_COOKIES;
+    auto size = static_cast<DWORD>(body.size());
+    if (!request || !WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &flags, sizeof(flags)) ||
+        !WinHttpSendRequest(
+            request.get(),
+            L"Content-Type: application/json; charset=utf-8",
+            DWORD(-1),
+            body.data(),
+            size,
+            size,
+            0) ||
+        !WinHttpReceiveResponse(request.get(), nullptr)) {
+        return std::nullopt;
+    }
+    DWORD status = 0;
+    DWORD bytes = sizeof(status);
+    if (!WinHttpQueryHeaders(
+            request.get(),
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            nullptr,
+            &status,
+            &bytes,
+            nullptr) ||
+        status != 200) {
+        return std::nullopt;
+    }
+    std::string response;
+    auto deadline = std::chrono::steady_clock::now() + sidecar_timeout();
+    char chunk[4096];
+    while (std::chrono::steady_clock::now() < deadline && response.size() <= limit) {
+        if (!WinHttpReadData(request.get(), chunk, sizeof(chunk), &bytes)) {
+            break;
+        }
+        if (bytes == 0) {
+            auto parsed = json::parse(response);
+            if (parsed && parsed->is_object()) {
+                return parsed;
+            }
+            break;
+        }
+        response.append(chunk, bytes);
+    }
+    return std::nullopt;
+}
+
+// A single FIFO preserves start/decision/settlement order. Only the worker touches the server-issued ID.
+struct SidecarClient::Worker
+{
+    struct Run
+    {
+        std::string id;
+        size_t sequence = 0;
+    };
+
+    unsigned short port;
+    bool active;
+    std::shared_ptr<Run> current;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<std::function<void()>> queue;
+    bool stopping = false;
+    std::thread thread;
+
+    Worker(unsigned short port_, bool active_) :
+        port(port_),
+        active(active_),
+        thread([this] { work(); })
+    {
+    }
+
+    ~Worker()
+    {
+        {
+            std::lock_guard lock(mutex);
+            stopping = true;
+        }
+        ready.notify_one();
+        thread.join();
+    }
+
+    bool submit(std::function<void()> job)
+    {
+        {
+            std::lock_guard lock(mutex);
+            if (queue.size() >= 16) {
+                LogWarn << "Sidecar queue is full";
+                return false;
+            }
+            queue.emplace_back(std::move(job));
+        }
+        ready.notify_one();
+        return true;
+    }
+
+    void work()
+    {
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock lock(mutex);
+                ready.wait(lock, [&] { return stopping || !queue.empty(); });
+                if (queue.empty()) {
+                    return;
+                }
+                job = std::move(queue.front());
+                queue.pop_front();
+            }
+            try {
+                job();
+            }
+            catch (const std::exception& e) {
+                LogWarn << "Sidecar request failed" << e.what();
+            }
+        }
+    }
+};
+
+SidecarClient::SidecarClient()
+{
+    if (auto port = sidecar_port()) {
+        char mode[16];
+        auto length = GetEnvironmentVariableA("MAA_AI_SIDECAR_MODE", mode, sizeof(mode));
+        bool active = length < sizeof(mode) && length && std::string_view(mode, length) == "active";
+        try {
+            m_worker = std::make_unique<Worker>(port, active);
+        }
+        catch (const std::exception& e) {
+            LogWarn << "Sidecar startup failed" << e.what();
+        }
+    }
+}
+
+SidecarClient::~SidecarClient() = default;
+
+void SidecarClient::reset_run()
+{
+    if (m_worker) {
+        m_worker->current.reset();
+    }
+}
+
+void SidecarClient::ensure_run_started()
+{
+    if (!m_worker || m_worker->current) {
+        return;
+    }
+    auto run = std::make_shared<Worker::Run>();
+    if (m_worker->submit([port = m_worker->port, run] {
+            auto reply = sidecar_post(port, L"/v1/run/start", json::object {});
+            if (reply) {
+                run->id = reply->get("run_id", std::string());
+            }
+            if (run->id.empty()) {
+                LogWarn << "Sidecar run start failed";
+            }
+        })) {
+        m_worker->current = std::move(run);
+    }
+}
+
+void SidecarClient::sync_run(bool game_pass, int floor)
+{
+    if (!m_worker || !m_worker->current) {
+        return;
+    }
+    m_worker->submit([port = m_worker->port, run = m_worker->current, game_pass, floor] {
+        if (run->id.empty()) {
+            return;
+        }
+        json::value data = json::object { { "run_id", run->id },
+                                          { "request_id", std::to_string(++run->sequence) },
+                                          { "battle_result", json::object { { "game_pass", game_pass } } } };
+        if (floor > 0) {
+            data["floor"] = floor;
+        }
+        auto reply = sidecar_post(port, L"/v1/run/sync", data);
+        if (!reply || reply->get("run_id", std::string()) != run->id) {
+            LogWarn << "Sidecar run sync failed";
+        }
+    });
+}
+
+size_t
+    SidecarClient::decide_macro(std::string scene, std::vector<Candidate> candidates, size_t fallback, std::string name)
+{
+    if (!m_worker || !m_worker->current || candidates.empty() || candidates.size() > 128) {
+        return fallback;
+    }
+    auto promise = std::make_shared<std::promise<size_t>>();
+    auto future = promise->get_future();
+    auto deadline = std::chrono::steady_clock::now() + sidecar_timeout();
+    auto job = [port = m_worker->port,
+                run = m_worker->current,
+                scene = std::move(scene),
+                name = std::move(name),
+                candidates = std::move(candidates),
+                fallback,
+                promise,
+                deadline] {
+        if (run->id.empty() || std::chrono::steady_clock::now() >= deadline) {
+            promise->set_value(fallback);
+            return;
+        }
+        json::array rows;
+        for (const auto& candidate : candidates) {
+            json::value row = json::object { { "id", std::to_string(candidate.index) } };
+            if (!candidate.name.empty()) {
+                row["name"] = candidate.name;
+            }
+            rows.push_back(std::move(row));
+        }
+        auto request_id = std::to_string(++run->sequence);
+        json::value data = json::object { { "run_id", run->id },
+                                          { "request_id", request_id },
+                                          { "scene", scene },
+                                          { "candidates", std::move(rows) } };
+        if (!name.empty()) {
+            data["name"] = name;
+        }
+        auto reply = sidecar_post(port, L"/v1/macro/decide", data);
+        auto id = reply ? reply->get("candidate_id", std::string()) : std::string();
+        auto it = std::ranges::find_if(candidates, [&](const Candidate& c) { return std::to_string(c.index) == id; });
+        if (it == candidates.end()) {
+            LogWarn << "Invalid sidecar decision" << scene << request_id;
+            promise->set_value(fallback);
+            return;
+        }
+        LogInfo << "Sidecar decision" << run->id << request_id << scene << "MAA" << fallback << "sidecar" << id
+                << it->name;
+        promise->set_value(it->index);
+    };
+    if (!m_worker->submit(std::move(job)) || !m_worker->active) {
+        return fallback;
+    }
+    // Release the caller's promise so worker exceptions wake the waiter with a broken promise.
+    promise.reset();
+    if (future.wait_until(deadline) == std::future_status::ready && std::chrono::steady_clock::now() < deadline) {
+        try {
+            return future.get();
+        }
+        catch (const std::future_error& e) {
+            LogWarn << "Sidecar decision unavailable" << e.what();
+        }
+    }
+    else {
+        LogWarn << "Sidecar decision timed out";
+    }
+    return fallback;
+}
+}
+#else
+namespace asst
+{
+struct SidecarClient::Worker
+{
+};
+
+SidecarClient::SidecarClient() = default;
+SidecarClient::~SidecarClient() = default;
+
+void SidecarClient::reset_run()
+{
+}
+
+void SidecarClient::ensure_run_started()
+{
+}
+
+void SidecarClient::sync_run(bool, int)
+{
+}
+
+size_t SidecarClient::decide_macro(std::string, std::vector<Candidate>, size_t fallback, std::string)
+{
+    return fallback;
+}
+}
+#endif

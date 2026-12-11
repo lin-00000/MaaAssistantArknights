@@ -161,6 +161,16 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
             return a.first.pickup_priority < b.first.pickup_priority;
         });
 
+    if (m_config->sidecar.enabled()) {
+        std::vector<SidecarClient::Candidate> candidates;
+        for (size_t index = 0; index < m_pending_copper.size(); ++index) {
+            candidates.push_back({ index, m_pending_copper[index].first.name });
+        }
+        auto choice =
+            m_config->sidecar.decide_macro("copper", std::move(candidates), max_pickup_it - m_pending_copper.begin());
+        max_pickup_it = m_pending_copper.begin() + choice;
+    }
+
     LogInfo << __FUNCTION__ << "| selecting copper: " << max_pickup_it->first.name
             << " with priority:" << max_pickup_it->first.pickup_priority;
 

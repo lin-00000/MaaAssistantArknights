@@ -1,4 +1,6 @@
 #pragma once
+#include "SidecarClient.h"
+
 #include <functional>
 #include <meojson/json.hpp>
 #include <optional>
@@ -116,6 +118,7 @@ public:
     }
 
     bool verify_and_load_params(const json::value& params);
+    SidecarClient sidecar;
     void clear(); // 重置肉鸽局内数据
 
     // 解析开局干员顺位：core_char_list 存在且有非空 name 项时用之（逐项读 name/use_support，name 为空的项跳过）

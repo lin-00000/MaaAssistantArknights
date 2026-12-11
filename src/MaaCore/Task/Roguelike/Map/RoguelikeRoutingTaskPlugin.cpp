@@ -147,7 +147,7 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 return 0;
             });
             m_map.update_node_costs();
-            const size_t next_node = m_map.get_next_node();
+            const size_t next_node = choose_next_node(30);
 
             // 若无法避免超过三场战斗则重开
             if (m_map.get_node_cost(next_node) >= 30) {
@@ -204,7 +204,7 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 return 0;
             });
             m_map.update_node_costs();
-            const size_t next_node = m_map.get_next_node();
+            const size_t next_node = choose_next_node(2);
 
             // 若无法避免超过两场战斗则重开
             if (m_map.get_node_cost(next_node) >= 2) {
@@ -523,6 +523,21 @@ void asst::RoguelikeRoutingTaskPlugin::refresh_following_combat_nodes()
     }
 }
 
+size_t asst::RoguelikeRoutingTaskPlugin::choose_next_node(int restart_cost) const
+{
+    const auto fallback = m_map.get_next_node();
+    if (!m_config->sidecar.enabled() || m_map.get_node_cost(fallback) >= restart_cost) {
+        return fallback;
+    }
+    std::vector<SidecarClient::Candidate> candidates;
+    for (auto node : m_map.get_node_succs(m_map.get_curr_pos())) {
+        if (!m_map.get_node_visited(node) && m_map.get_node_cost(node) < restart_cost) {
+            candidates.push_back({ node, type2name(m_map.get_node_type(node)) });
+        }
+    }
+    return m_config->sidecar.decide_macro("route_fork", std::move(candidates), fallback);
+}
+
 void asst::RoguelikeRoutingTaskPlugin::navigate_route()
 {
     LogTraceFunction;
@@ -548,7 +563,7 @@ void asst::RoguelikeRoutingTaskPlugin::navigate_route()
 
     m_map.update_node_costs();
 
-    const size_t next_node = m_map.get_next_node();
+    const size_t next_node = choose_next_node(1000);
 
     if (m_map.get_node_cost(next_node) >= 1000) {
         Task.set_task_base("RoguelikeRoutingAction", "Sarkaz@RoguelikeRoutingAction-ExitThenAbandon");
