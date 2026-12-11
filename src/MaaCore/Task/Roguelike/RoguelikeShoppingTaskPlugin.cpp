@@ -188,6 +188,37 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
     std::vector<std::string> all_foldartal = m_config->get_theme() == RoguelikeTheme::Sami
                                                  ? Task.get<OcrTaskInfo>("Sami@Roguelike@FoldartalGainOcr")->text
                                                  : std::vector<std::string>();
+    auto buy = [&](const RoguelikeGoods& goods, const Rect& rect) {
+        // 这里仅点一下收藏品，原本的 ProcessTask 还会再点一下，但它是由 rect_move
+        // 的，保证不会点出去 即 ProcessTask 多点的那一下会点到不影响的地方 然后继续走 next 里确认
+        // or 取消等等的逻辑
+        Log.info("Ready to buy", goods.name);
+        ctrler()->click(rect);
+        if (strategy_shopping && m_blackflow_session) {
+            m_pending_purchase = goods.name;
+        }
+        // bought = true;
+        if (m_config->get_theme() == RoguelikeTheme::Sami) {
+            auto iter = std::find(all_foldartal.begin(), all_foldartal.end(), goods.name);
+            if (iter != all_foldartal.end()) {
+                // 把goods.name存到密文板overview里
+                m_config->status().foldartal_list.emplace_back(goods.name);
+            }
+        }
+        // 把goods.name存到已获得藏品里
+        m_config->status().collections.emplace_back(goods.name);
+        if (goods.no_longer_buy) {
+            m_config->status().trader_no_longer_buy = true;
+        }
+    };
+
+    struct Offer
+    {
+        const RoguelikeGoods& goods;
+        const TextRect& match;
+    };
+
+    std::vector<Offer> offers;
     for (const auto& goods : all_goods) {
         if (need_exit()) {
             return false;
@@ -271,28 +302,22 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
             }
         }
 
-        // 这里仅点一下收藏品，原本的 ProcessTask 还会再点一下，但它是由 rect_move
-        // 的，保证不会点出去 即 ProcessTask 多点的那一下会点到不影响的地方 然后继续走 next 里确认
-        // or 取消等等的逻辑
-        Log.info("Ready to buy", goods.name);
-        ctrler()->click(find_it->rect);
-        if (strategy_shopping && m_blackflow_session) {
-            m_pending_purchase = goods.name;
+        if (!m_config->sidecar.enabled()) {
+            buy(goods, find_it->rect);
+            return true;
         }
-        // bought = true;
-        if (m_config->get_theme() == RoguelikeTheme::Sami) {
-            auto iter = std::find(all_foldartal.begin(), all_foldartal.end(), goods.name);
-            if (iter != all_foldartal.end()) {
-                // 把goods.name存到密文板overview里
-                m_config->status().foldartal_list.emplace_back(goods.name);
-            }
+        // Multiple configured names can match the same OCR box. Keep its original highest-priority match.
+        if (std::ranges::none_of(offers, [&](const Offer& offer) { return &offer.match == &*find_it; })) {
+            offers.push_back({ goods, *find_it });
         }
-        // 把goods.name存到已获得藏品里
-        m_config->status().collections.emplace_back(goods.name);
-        if (goods.no_longer_buy) {
-            m_config->status().trader_no_longer_buy = true;
+    }
+    if (!offers.empty()) {
+        std::vector<SidecarClient::Candidate> candidates;
+        for (size_t index = 0; index < offers.size(); ++index) {
+            candidates.push_back({ index, offers[index].goods.name });
         }
-        break;
+        const auto choice = m_config->sidecar.decide_macro("shop", std::move(candidates), 0);
+        buy(offers[choice].goods, offers[choice].match.rect);
     }
     /*
     if (!bought) {

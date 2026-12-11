@@ -48,7 +48,7 @@ else()
 endif()
 
 if(WIN32)
-    target_link_libraries(MaaCore ws2_32 dxgi)
+    target_link_libraries(MaaCore ws2_32 dxgi winhttp)
 endif()
 
 if(WIN32 OR APPLE)

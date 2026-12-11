@@ -1,4 +1,6 @@
 #pragma once
+#include "SidecarClient.h"
+
 #include <functional>
 #include <meojson/json.hpp>
 #include <optional>
@@ -121,6 +123,7 @@ public:
     }
 
     bool verify_and_load_params(const json::value& params);
+    SidecarClient sidecar;
     void clear(); // 重置肉鸽局内数据
 
     const std::vector<std::string>& get_blackflow_start_animals() const { return m_blackflow_start_animals; }

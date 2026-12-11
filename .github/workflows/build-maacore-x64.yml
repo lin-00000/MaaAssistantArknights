@@ -1,0 +1,47 @@
+name: Build MaaCore x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [maa-ai-fork, maa-ai-fork-v6.23.3]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          show-progress: false
+
+      - name: Fetch submodules
+        shell: bash
+        run: bash ./.github/scripts/sync-optional-submodules.sh --init --depth 1 src/MaaUtils 3rdparty/EmulatorExtras
+
+      - name: Cache MaaDeps
+        id: cache-maadeps
+        uses: actions/cache@v6
+        continue-on-error: true
+        with:
+          path: ./src/MaaUtils/MaaDeps
+          key: ${{ runner.os }}-x64-maadeps-${{ hashFiles('tools/maadeps-download.py') }}
+
+      - name: Bootstrap MaaDeps
+        if: steps.cache-maadeps.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/maadeps-download.py x64-windows
+
+      - name: Configure MaaCore
+        run: cmake -B build --preset windows-publish-x64 -DMAA_HASH_VERSION=${{ github.sha }}
+
+      - name: Build MaaCore
+        run: cmake --build --preset windows-publish-x64 --target MaaCore --parallel $env:NUMBER_OF_PROCESSORS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MaaCore-win-x64
+          path: build/bin/RelWithDebInfo/MaaCore.dll
+          if-no-files-found: error

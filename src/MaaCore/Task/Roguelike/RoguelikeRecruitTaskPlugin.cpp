@@ -482,6 +482,15 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         return false;
     }
 
+    if (m_config->sidecar.enabled()) {
+        std::vector<SidecarClient::Candidate> candidates;
+        for (size_t index = 0; index < recruit_list.size(); ++index) {
+            candidates.push_back({ index, recruit_list[index].name });
+        }
+        auto choice =
+            m_config->sidecar.decide_macro("recruit", std::move(candidates), selected_oper - recruit_list.begin());
+        selected_oper = recruit_list.begin() + choice;
+    }
     std::string char_name = selected_oper->name;
     Log.trace(
         __FUNCTION__,

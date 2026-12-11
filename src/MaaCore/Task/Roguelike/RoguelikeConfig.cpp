@@ -254,6 +254,10 @@ std::optional<asst::MonthlySquadTask>
 
 void asst::RoguelikeConfig::clear()
 {
+    if (sidecar.enabled()) {
+        sidecar.reset_run();
+        sidecar.ensure_run_started();
+    }
     m_status = RoguelikeStatus();
     m_status.opers.reserve(m_status.formation_upper_limit);
 
