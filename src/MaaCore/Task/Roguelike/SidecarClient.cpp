@@ -223,6 +223,7 @@ SidecarClient::SidecarClient()
         bool active = length < sizeof(mode) && length && std::string_view(mode, length) == "active";
         try {
             m_worker = std::make_unique<Worker>(port, active);
+            LogInfo << "Sidecar enabled" << port << (active ? "active" : "shadow") << sidecar_timeout().count();
         }
         catch (const std::exception& e) {
             LogWarn << "Sidecar startup failed" << e.what();
@@ -260,7 +261,11 @@ void SidecarClient::ensure_run_started()
 
 void SidecarClient::sync_run(bool game_pass, int floor)
 {
-    if (!m_worker || !m_worker->current) {
+    if (!m_worker) {
+        return;
+    }
+    ensure_run_started();
+    if (!m_worker->current) {
         return;
     }
     m_worker->submit([port = m_worker->port, run = m_worker->current, game_pass, floor] {
@@ -283,7 +288,11 @@ void SidecarClient::sync_run(bool game_pass, int floor)
 size_t
     SidecarClient::decide_macro(std::string scene, std::vector<Candidate> candidates, size_t fallback, std::string name)
 {
-    if (!m_worker || !m_worker->current || candidates.empty() || candidates.size() > 128) {
+    if (!m_worker || candidates.empty() || candidates.size() > 128) {
+        return fallback;
+    }
+    ensure_run_started();
+    if (!m_worker->current) {
         return fallback;
     }
     auto promise = std::make_shared<std::promise<size_t>>();
