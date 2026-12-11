@@ -70,14 +70,51 @@ json::value asst::AbstractRoguelikeTaskPlugin::sidecar_state(const cv::Mat& imag
     // Explicit null invalidates a previous page's wallet/hope. A measured zero is spendable information.
     std::optional<int> life, hope, ingots;
     if (m_config->get_theme() == RoguelikeTheme::JieGarden && !image.empty()) {
+        // The yellow current value follows the moving bar marker. The gray cap has a separate marker.
+        const auto read_hope = [&]() -> std::optional<int> {
+            const cv::Rect band = recruit_page ? cv::Rect(550, 20, 172, 27) : cv::Rect(854, 22, 143, 27);
+            if (band.br().x > image.cols || band.br().y > image.rows) {
+                return std::nullopt;
+            }
+            cv::Mat yellow;
+            cv::inRange(image(band), cv::Scalar(0, 130, 180), cv::Scalar(85, 255, 255), yellow);
+            std::vector<std::vector<cv::Point>> shapes;
+            cv::findContours(yellow, shapes, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            std::optional<cv::Rect> marker;
+            for (const auto& shape : shapes) {
+                const auto rect = cv::boundingRect(shape);
+                if (rect.width >= 4 && rect.width <= 8 && rect.height >= 5 && rect.height <= 9 && rect.y >= 8 &&
+                    rect.y <= 12 && cv::countNonZero(yellow(rect).col(0)) <= 3 &&
+                    cv::countNonZero(yellow(rect).col(rect.width - 1)) >= rect.height - 2) {
+                    if (marker) {
+                        return std::nullopt;
+                    }
+                    marker = rect;
+                }
+            }
+            if (!marker || marker->br().x >= band.width) {
+                return std::nullopt;
+            }
+            const auto right = yellow.colRange(marker->br().x, band.width);
+            const auto digits = cv::boundingRect(right);
+            if (digits.empty() || digits.x > 8 || digits.width > 48 || digits.height < 13 || digits.height > 23) {
+                return std::nullopt;
+            }
+            // Keep the antialiased glyph edges for character OCR, excluding both markers and the gray cap.
+            const auto crop = cv::Rect(digits.x - 2, digits.y - 2, digits.width + 4, digits.height + 4) &
+                              cv::Rect(0, 0, right.cols, right.rows);
+            return sidecar_number(
+                image,
+                { band.x + marker->br().x + crop.x, band.y + crop.y, crop.width, crop.height });
+        };
         if (recruit_page) {
-            hope = sidecar_number(image, { 571, 19, 45, 28 });
+            hope = read_hope();
         }
         else {
             Matcher flag(image);
             flag.set_task_info("Roguelike@HpFlag");
             if (flag.analyze()) {
-                hope = sidecar_number(image, { 875, 18, 37, 31 });
+                hope = read_hope();
                 ingots = sidecar_number(image, Task.get("JieGarden@Roguelike@StageTraderInvest-Wallet")->roi);
                 // Only current life is cyan; maximum life, the slash, and shields are gray on this HUD.
                 const auto roi = Task.get("Roguelike@HpRecognition")->roi;
