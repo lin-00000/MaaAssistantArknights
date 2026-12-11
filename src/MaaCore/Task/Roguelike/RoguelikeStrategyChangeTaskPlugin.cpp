@@ -1,5 +1,7 @@
 #include "RoguelikeStrategyChangeTaskPlugin.h"
 
+#include <algorithm>
+
 #include "Config/TaskData.h"
 #include "Utils/Logger.hpp"
 
@@ -18,6 +20,18 @@ bool asst::RoguelikeStrategyChangeTaskPlugin::verify(AsstMsg msg, const json::va
     std::string_view task_view = task;
     if (task_view.starts_with(roguelike_name)) {
         task_view.remove_prefix(roguelike_name.length());
+    }
+    if (m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden &&
+        task_view == "Roguelike@NextLevel") {
+        const auto titles = Task.get<OcrTaskInfo>("JieGarden@Roguelike@NextLevel");
+        const auto text = details.get("details", "result", "text", "");
+        const auto it = std::ranges::find(titles->text, text);
+        const auto index = std::distance(titles->text.begin(), it);
+        if (it != titles->text.end() && index < 6) {
+            m_config->status().floor = static_cast<int>(index + 1);
+        }
+        // The seventh title denotes a portal on the current main-map floor.
+        return false;
     }
     if (task_view == "Roguelike@StrategyChange") {
         m_result = details.get("details", "result", json::object());

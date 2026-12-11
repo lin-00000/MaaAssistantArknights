@@ -650,6 +650,7 @@ struct Recruitment
     Rect rect;
     int elite = 0;
     int level = 0;
+    Rect flag_rect;
 };
 
 enum class SupportAnalyzeMode

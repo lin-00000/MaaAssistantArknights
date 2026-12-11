@@ -44,6 +44,7 @@ bool asst::RoguelikeRecruitImageAnalyzer::analyze()
 
         battle::roguelike::Recruitment info;
         info.rect = res.rect;
+        info.flag_rect = res.flag_rect;
         info.name = res.text;
         info.elite = elite;
         info.level = level;

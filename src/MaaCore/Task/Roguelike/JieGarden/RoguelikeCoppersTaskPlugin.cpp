@@ -166,9 +166,10 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
         for (size_t index = 0; index < m_pending_copper.size(); ++index) {
             candidates.push_back({ index, m_pending_copper[index].first.name });
         }
-        auto choice =
-            m_config->sidecar.decide_macro("copper", std::move(candidates), max_pickup_it - m_pending_copper.begin());
-        max_pickup_it = m_pending_copper.begin() + choice;
+        const auto fallback = static_cast<size_t>(max_pickup_it - m_pending_copper.begin());
+        const auto choice =
+            m_config->sidecar.decide_macro("copper", std::move(candidates), fallback, sidecar_state(image));
+        max_pickup_it = m_pending_copper.begin() + choice.value_or(fallback);
     }
 
     LogInfo << __FUNCTION__ << "| selecting copper: " << max_pickup_it->first.name

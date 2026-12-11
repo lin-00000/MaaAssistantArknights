@@ -169,14 +169,21 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
     }
 
     const auto& raw_result = analyzer.get_result();
-    std::vector<TextRect> result;
+
+    struct Label
+    {
+        TextRect item;
+        Rect currency_icon;
+    };
+
+    std::vector<Label> result;
     Matcher matcher_analyzer;
     matcher_analyzer.set_image(image);
     matcher_analyzer.set_task_info("RoguelikeTraderShopping");
     for (auto& item : raw_result) {
         matcher_analyzer.set_roi(item.rect.move({ -20, 130, 200, 80 }));
-        if (matcher_analyzer.analyze()) {
-            result.emplace_back(item);
+        if (const auto match = matcher_analyzer.analyze()) {
+            result.push_back({ item, match->rect });
         }
     }
 
@@ -215,7 +222,7 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
     struct Offer
     {
         const RoguelikeGoods& goods;
-        const TextRect& match;
+        const Label& label;
     };
 
     std::vector<Offer> offers;
@@ -232,8 +239,9 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
             continue;
         }
 
-        auto find_it = std::ranges::find_if(result, [&](const TextRect& tr) -> bool {
-            return tr.text.find(goods.name) != std::string::npos || goods.name.find(tr.text) != std::string::npos;
+        auto find_it = std::ranges::find_if(result, [&](const Label& label) {
+            const auto& text = label.item.text;
+            return text.find(goods.name) != std::string::npos || goods.name.find(text) != std::string::npos;
         });
         if (find_it == result.cend()) {
             continue;
@@ -303,21 +311,34 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         }
 
         if (!m_config->sidecar.enabled()) {
-            buy(goods, find_it->rect);
+            buy(goods, find_it->item.rect);
             return true;
         }
         // Multiple configured names can match the same OCR box. Keep its original highest-priority match.
-        if (std::ranges::none_of(offers, [&](const Offer& offer) { return &offer.match == &*find_it; })) {
+        if (std::ranges::none_of(offers, [&](const Offer& offer) { return &offer.label == &*find_it; })) {
             offers.push_back({ goods, *find_it });
         }
     }
     if (!offers.empty()) {
         std::vector<SidecarClient::Candidate> candidates;
         for (size_t index = 0; index < offers.size(); ++index) {
-            candidates.push_back({ index, offers[index].goods.name });
+            auto price = offers[index].goods.price;
+            if (theme == RoguelikeTheme::JieGarden) {
+                // The matched ingot icon moves with the displayed (possibly discounted) price.
+                const auto& icon = offers[index].label.currency_icon;
+                price = sidecar_number(image, icon.move({ icon.width, -5, 47, 39 }));
+            }
+            candidates.push_back(
+                { index, offers[index].goods.name, theme == RoguelikeTheme::JieGarden || price.has_value(), price });
         }
-        const auto choice = m_config->sidecar.decide_macro("shop", std::move(candidates), 0);
-        buy(offers[choice].goods, offers[choice].match.rect);
+        auto state = sidecar_state(image);
+        if (wallet) {
+            state["hud"]["ingots"] = *wallet;
+        }
+        const auto choice = m_config->sidecar.decide_macro("shop", std::move(candidates), 0, std::move(state));
+        if (choice) {
+            buy(offers[*choice].goods, offers[*choice].label.item.rect);
+        }
     }
     /*
     if (!bought) {

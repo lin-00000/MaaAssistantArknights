@@ -36,7 +36,11 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
     LogTraceFunction;
     const auto sync_settlement = [&](int floor) {
         if (m_config->sidecar.enabled()) {
-            m_config->sidecar.sync_run(m_game_pass, floor);
+            auto state = sidecar_inventory();
+            if (floor > 0 || m_config->status().floor > 0) {
+                state["floor"] = floor > 0 ? floor : m_config->status().floor;
+            }
+            m_config->sidecar.sync_run(std::move(state), m_game_pass);
             m_config->sidecar.reset_run();
         }
     };

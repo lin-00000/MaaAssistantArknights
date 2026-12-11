@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "MaaUtils/NoWarningCVMat.hpp"
 #include "Task/AbstractTaskPlugin.h"
 #include "Task/Roguelike/RoguelikeConfig.h"
 #include "Task/Roguelike/RoguelikeControlTaskPlugin.h"
@@ -25,6 +26,10 @@ public:
     virtual void reset_in_run_variables() {}
 
 protected:
+    json::value sidecar_inventory() const;
+    json::value sidecar_state(const cv::Mat& image, bool recruit_page = false) const;
+    static std::optional<int> sidecar_number(const cv::Mat& image, const Rect& roi);
+
     std::shared_ptr<RoguelikeConfig> m_config = nullptr;
     std::shared_ptr<RoguelikeControlTaskPlugin> m_control_ptr = nullptr;
 };

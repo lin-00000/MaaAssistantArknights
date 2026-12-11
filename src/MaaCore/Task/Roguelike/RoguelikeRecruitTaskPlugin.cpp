@@ -394,6 +394,9 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 info.priority = priority;
                 info.is_alternate = recruit_info.is_alternate;
                 info.page_index = i;
+                if (m_config->sidecar.enabled() && theme == RoguelikeTheme::JieGarden) {
+                    info.hope_cost = sidecar_number(image, oper_info.flag_rect.move({ 39, -4, 36, 24 }));
+                }
                 recruit_list.emplace_back(info);
             }
             Log.info(__FUNCTION__, "| Operator", recruit_info.name, "priority:", priority);
@@ -485,11 +488,22 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     if (m_config->sidecar.enabled()) {
         std::vector<SidecarClient::Candidate> candidates;
         for (size_t index = 0; index < recruit_list.size(); ++index) {
-            candidates.push_back({ index, recruit_list[index].name });
+            candidates.push_back(
+                { index, recruit_list[index].name, theme == RoguelikeTheme::JieGarden, recruit_list[index].hope_cost });
         }
-        auto choice =
-            m_config->sidecar.decide_macro("recruit", std::move(candidates), selected_oper - recruit_list.begin());
-        selected_oper = recruit_list.begin() + choice;
+        const auto choice = m_config->sidecar.decide_macro(
+            "recruit",
+            std::move(candidates),
+            selected_oper - recruit_list.begin(),
+            sidecar_state(image, true));
+        if (!choice) {
+            // ChooseOper normally continues to the confirm button; explicitly open the native give-up dialog.
+            if (!ProcessTask(*this, { theme + "@RoguelikeRecruit-GiveUp" }).run()) {
+                LogWarn << "Sidecar recruit skip: give-up button unavailable";
+            }
+            return true;
+        }
+        selected_oper = recruit_list.begin() + *choice;
     }
     std::string char_name = selected_oper->name;
     Log.trace(

@@ -6,6 +6,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -20,6 +21,7 @@
 #include <meojson/json.hpp>
 
 #include "Utils/Logger.hpp"
+#include "Utils/Platform.hpp"
 
 namespace asst
 {
@@ -77,6 +79,36 @@ static std::chrono::milliseconds sidecar_timeout()
         return default_timeout;
     }();
     return timeout;
+}
+
+// Read UTF-16 paths at the Windows boundary. Distinct workers and successive processes
+// may share a ledger directory, so each run gets its own file.
+static json::value sidecar_start_payload()
+{
+    json::value data = json::object {};
+    constexpr wchar_t key[] = L"MAA_AI_SIDECAR_MEMORY_DIR";
+    const auto size = GetEnvironmentVariableW(key, nullptr, 0);
+    if (!size) {
+        return data;
+    }
+    std::wstring buf(size, L'\0');
+    const auto length = GetEnvironmentVariableW(key, buf.data(), size);
+    if (!length || length >= size) {
+        LogWarn << "Sidecar memory directory unavailable";
+        return data;
+    }
+    buf.resize(length);
+    const auto directory = utils::path(buf);
+    if (!directory.is_absolute()) {
+        LogWarn << "Sidecar memory directory must be absolute";
+        return data;
+    }
+    static std::atomic_uint64_t sequence = 0;
+    const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
+    const auto filename = "run-" + std::to_string(stamp) + "-" + std::to_string(GetCurrentProcessId()) + "-" +
+                          std::to_string(++sequence) + ".json";
+    data["memory_path"] = utils::path_to_utf8_string(directory / utils::path(filename));
+    return data;
 }
 
 static std::optional<json::value> sidecar_post(unsigned short port, const wchar_t* path, const json::value& payload)
@@ -247,7 +279,7 @@ void SidecarClient::ensure_run_started()
     }
     auto run = std::make_shared<Worker::Run>();
     if (m_worker->submit([port = m_worker->port, run] {
-            auto reply = sidecar_post(port, L"/v1/run/start", json::object {});
+            auto reply = sidecar_post(port, L"/v1/run/start", sidecar_start_payload());
             if (reply) {
                 run->id = reply->get("run_id", std::string());
             }
@@ -259,7 +291,19 @@ void SidecarClient::ensure_run_started()
     }
 }
 
-void SidecarClient::sync_run(bool game_pass, int floor)
+static bool sidecar_sync(unsigned short port, const std::string& run_id, size_t sequence, json::value data)
+{
+    data["run_id"] = run_id;
+    data["request_id"] = std::to_string(sequence);
+    auto reply = sidecar_post(port, L"/v1/run/sync", data);
+    if (!reply || reply->get("run_id", std::string()) != run_id) {
+        LogWarn << "Sidecar run sync failed" << run_id << sequence;
+        return false;
+    }
+    return true;
+}
+
+void SidecarClient::sync_run(json::value state, bool game_pass)
 {
     if (!m_worker) {
         return;
@@ -268,25 +312,20 @@ void SidecarClient::sync_run(bool game_pass, int floor)
     if (!m_worker->current) {
         return;
     }
-    m_worker->submit([port = m_worker->port, run = m_worker->current, game_pass, floor] {
-        if (run->id.empty()) {
-            return;
-        }
-        json::value data = json::object { { "run_id", run->id },
-                                          { "request_id", std::to_string(++run->sequence) },
-                                          { "battle_result", json::object { { "game_pass", game_pass } } } };
-        if (floor > 0) {
-            data["floor"] = floor;
-        }
-        auto reply = sidecar_post(port, L"/v1/run/sync", data);
-        if (!reply || reply->get("run_id", std::string()) != run->id) {
-            LogWarn << "Sidecar run sync failed";
+    m_worker->submit([port = m_worker->port, run = m_worker->current, state = std::move(state), game_pass]() mutable {
+        if (!run->id.empty()) {
+            state["battle_result"] = json::object { { "game_pass", game_pass } };
+            sidecar_sync(port, run->id, ++run->sequence, std::move(state));
         }
     });
 }
 
-size_t
-    SidecarClient::decide_macro(std::string scene, std::vector<Candidate> candidates, size_t fallback, std::string name)
+std::optional<size_t> SidecarClient::decide_macro(
+    std::string scene,
+    std::vector<Candidate> candidates,
+    size_t fallback,
+    json::value state,
+    std::string name)
 {
     if (!m_worker || candidates.empty() || candidates.size() > 128) {
         return fallback;
@@ -295,18 +334,21 @@ size_t
     if (!m_worker->current) {
         return fallback;
     }
-    auto promise = std::make_shared<std::promise<size_t>>();
+    auto promise = std::make_shared<std::promise<std::optional<size_t>>>();
     auto future = promise->get_future();
     auto deadline = std::chrono::steady_clock::now() + sidecar_timeout();
     auto job = [port = m_worker->port,
                 run = m_worker->current,
                 scene = std::move(scene),
                 name = std::move(name),
+                state = std::move(state),
                 candidates = std::move(candidates),
                 fallback,
                 promise,
-                deadline] {
-        if (run->id.empty() || std::chrono::steady_clock::now() >= deadline) {
+                deadline]() mutable {
+        if (run->id.empty() || std::chrono::steady_clock::now() >= deadline ||
+            !sidecar_sync(port, run->id, ++run->sequence, std::move(state)) ||
+            std::chrono::steady_clock::now() >= deadline) {
             promise->set_value(fallback);
             return;
         }
@@ -315,6 +357,10 @@ size_t
             json::value row = json::object { { "id", std::to_string(candidate.index) } };
             if (!candidate.name.empty()) {
                 row["name"] = candidate.name;
+            }
+            if (candidate.check_cost) {
+                row[scene == "shop" ? "price" : "hope_cost"] =
+                    candidate.cost ? json::value(*candidate.cost) : json::value();
             }
             rows.push_back(std::move(row));
         }
@@ -327,6 +373,13 @@ size_t
             data["name"] = name;
         }
         auto reply = sidecar_post(port, L"/v1/macro/decide", data);
+        if (reply && (scene == "shop" || scene == "recruit") && reply->contains("candidate_id") &&
+            (*reply)["candidate_id"].is_null() && reply->get("source", std::string()) == "constraints" &&
+            reply->get("fallback_reason", std::string()) == "no_affordable_candidates") {
+            LogInfo << "Sidecar decision" << run->id << request_id << scene << "MAA" << fallback << "sidecar skip";
+            promise->set_value(std::nullopt);
+            return;
+        }
         auto id = reply ? reply->get("candidate_id", std::string()) : std::string();
         auto it = std::ranges::find_if(candidates, [&](const Candidate& c) { return std::to_string(c.index) == id; });
         if (it == candidates.end()) {
@@ -375,11 +428,12 @@ void SidecarClient::ensure_run_started()
 {
 }
 
-void SidecarClient::sync_run(bool, int)
+void SidecarClient::sync_run(json::value, bool)
 {
 }
 
-size_t SidecarClient::decide_macro(std::string, std::vector<Candidate>, size_t fallback, std::string)
+std::optional<size_t>
+    SidecarClient::decide_macro(std::string, std::vector<Candidate>, size_t fallback, json::value, std::string)
 {
     return fallback;
 }

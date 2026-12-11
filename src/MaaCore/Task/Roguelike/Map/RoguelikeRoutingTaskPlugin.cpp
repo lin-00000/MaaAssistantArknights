@@ -535,7 +535,9 @@ size_t asst::RoguelikeRoutingTaskPlugin::choose_next_node(int restart_cost) cons
             candidates.push_back({ node, type2name(m_map.get_node_type(node)) });
         }
     }
-    return m_config->sidecar.decide_macro("route_fork", std::move(candidates), fallback);
+    return m_config->sidecar
+        .decide_macro("route_fork", std::move(candidates), fallback, sidecar_state(ctrler()->get_image()))
+        .value_or(fallback);
 }
 
 void asst::RoguelikeRoutingTaskPlugin::navigate_route()

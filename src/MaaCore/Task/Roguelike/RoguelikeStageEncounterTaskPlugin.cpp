@@ -615,7 +615,14 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
                 candidates.push_back({ i + 1, m_option_list[i].text });
             }
         }
-        choice = m_config->sidecar.decide_macro("encounter", std::move(candidates), choice, std::string(event_name));
+        choice = m_config->sidecar
+                     .decide_macro(
+                         "encounter",
+                         std::move(candidates),
+                         choice,
+                         sidecar_state(ctrler()->get_image()),
+                         std::string(event_name))
+                     .value_or(choice);
     }
     if (choice == 0 || !select_analyzed_option(choice - 1)) {
         return std::nullopt;
