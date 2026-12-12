@@ -128,12 +128,17 @@ void SidecarClient::confirm_purchase(int paid)
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <filesystem>
+#include <format>
+#include <fstream>
 #include <functional>
 #include <future>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #include <meojson/json.hpp>
 
@@ -292,13 +297,202 @@ static std::optional<json::value> sidecar_post(unsigned short port, const wchar_
     return std::nullopt;
 }
 
-// A single FIFO preserves start/decision/settlement order. Only the worker touches the server-issued ID.
+// Only immutable facts cross a process boundary. No decision or control command
+// is stored, and recovery never talks to the controller.
+struct FactOutbox
+{
+    using Path = std::filesystem::path;
+    bool requested = false;
+    Path root;
+
+    FactOutbox()
+    {
+        constexpr wchar_t key[] = L"MAA_AI_SIDECAR_OUTBOX_DIR";
+        const auto size = GetEnvironmentVariableW(key, nullptr, 0);
+        if (!size) {
+            return;
+        }
+        requested = true;
+        try {
+            std::wstring value(size, L'\0');
+            const auto length = GetEnvironmentVariableW(key, value.data(), size);
+            if (!length || length >= size) {
+                throw std::runtime_error("invalid directory");
+            }
+            value.resize(length);
+            const auto configured = utils::path(value);
+            if (!configured.is_absolute() || value.starts_with(L"\\\\")) {
+                throw std::runtime_error("expected local absolute path");
+            }
+            const auto target = std::filesystem::weakly_canonical(configured);
+            for (auto parent = target;; parent = parent.parent_path()) {
+                if (std::filesystem::exists(parent / utils::path("MaaCore.dll")) ||
+                    std::filesystem::exists(parent / utils::path("MAA.exe"))) {
+                    throw std::runtime_error("must be outside the MAA directory");
+                }
+                if (parent == parent.root_path()) {
+                    break;
+                }
+            }
+            std::filesystem::create_directories(target);
+            if (!std::filesystem::is_directory(target)) {
+                throw std::runtime_error("not a directory");
+            }
+            root = target;
+        }
+        catch (const std::exception& e) {
+            LogWarn << "Sidecar outbox unavailable, keeping native decisions" << e.what();
+        }
+    }
+
+    static std::string new_id()
+    {
+        static std::atomic_uint sequence = 0;
+        return std::format(
+            "{:016x}{:08x}{:08x}",
+            static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count()),
+            GetCurrentProcessId(),
+            ++sequence);
+    }
+
+    Path save(const std::string& route, const json::value& data, size_t serial) const
+    {
+        if (root.empty()) {
+            return {};
+        }
+        try {
+            const auto id = data.get("run_id", std::string());
+            const auto path = root / utils::path(std::format("{}-{:020}.json", id, serial));
+            const auto temp = root / utils::path(std::format("{}-{:020}.part", id, serial));
+            const auto record = json::value(json::object { { "path", route }, { "payload", data } }).to_string();
+            if (record.size() > 131'072 || data.to_string().size() > 65'536) {
+                return {};
+            }
+            HANDLE file =
+                CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                return {};
+            }
+            DWORD bytes = 0;
+            const bool ok = WriteFile(file, record.data(), static_cast<DWORD>(record.size()), &bytes, nullptr) &&
+                            bytes == record.size() && FlushFileBuffers(file);
+            CloseHandle(file);
+            if (ok && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH)) {
+                return path;
+            }
+            DeleteFileW(temp.c_str());
+        }
+        catch (const std::exception& e) {
+            LogWarn << "Sidecar outbox write failed" << e.what();
+        }
+        return {};
+    }
+
+    static bool deliver(unsigned short port, const std::string& route, const json::value& data, const Path& file)
+    {
+        const wchar_t* endpoint = route == "/v1/run/start"     ? L"/v1/run/start"
+                                  : route == "/v1/run/sync"    ? L"/v1/run/sync"
+                                  : route == "/v1/run/receipt" ? L"/v1/run/receipt"
+                                                               : nullptr;
+        const auto id = data.get("run_id", std::string());
+        const auto key = data.get("request_id", std::string());
+        if (!endpoint || id.empty() || (route != "/v1/run/start" && key.empty())) {
+            return false;
+        }
+        const auto ack = sidecar_post(port, endpoint, data);
+        if (!ack || !ack->get("durable", false) || ack->get("run_id", std::string()) != id ||
+            (route != "/v1/run/start" && ack->get("request_id", std::string()) != key) ||
+            (route == "/v1/run/receipt" &&
+             (!ack->get("accepted", false) || ack->get("phase", std::string()) != data.get("phase", std::string())))) {
+            return false;
+        }
+        if (!file.empty() && !DeleteFileW(file.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+            LogWarn << "Sidecar outbox acknowledged but cleanup failed" << id << key;
+        }
+        return true;
+    }
+
+    // The timestamp fence excludes files prepared for a concurrently starting run.
+    // Sorting within a run preserves the order of start, receipt phases and terminal.
+    void recover(
+        unsigned short port,
+        const std::string& before,
+        const std::string& deferred,
+        const std::atomic_bool& stop) const
+    {
+        if (root.empty()) {
+            return;
+        }
+        std::vector<Path> pending;
+        for (const auto& entry : std::filesystem::directory_iterator(root)) {
+            const auto name = utils::path_to_utf8_string(entry.path().filename());
+            if (name.size() == 58 && (name.substr(0, 16) < before.substr(0, 16) || name.starts_with(deferred + "-")) &&
+                name[32] == '-' && name.ends_with(".json") && name.find_first_not_of("0123456789abcdef") == 32 &&
+                name.find_first_not_of("0123456789", 33) == 53 && !entry.is_symlink() && entry.is_regular_file()) {
+                pending.emplace_back(entry.path());
+            }
+        }
+        std::sort(pending.begin(), pending.end());
+        std::string blocked;
+        for (const auto& file : pending) {
+            const auto id = utils::path_to_utf8_string(file.filename()).substr(0, 32);
+            if (stop) {
+                break;
+            }
+            if (blocked == id) {
+                continue;
+            }
+            std::ifstream stream(file, std::ios::binary | std::ios::ate);
+            if (!stream) {
+                blocked = id;
+                continue;
+            }
+            const auto size = static_cast<std::streamoff>(stream.tellg());
+            if (size <= 0 || size > 131'072) {
+                blocked = id;
+                continue;
+            }
+            std::string raw(static_cast<size_t>(size), '\0');
+            stream.seekg(0);
+            stream.read(raw.data(), size);
+            stream.close();
+            const auto record = json::parse(raw);
+            if (!record || !record->is_object() || !record->contains("payload") || !record->at("payload").is_object() ||
+                record->at("payload").get("run_id", std::string()) != id) {
+                LogWarn << "Malformed sidecar outbox record" << id;
+                blocked = id;
+                continue;
+            }
+            if (!deliver(port, record->get("path", std::string()), record->at("payload"), file)) {
+                LogWarn << "Sidecar outbox recovery deferred" << id;
+                blocked = id;
+            }
+        }
+    }
+};
+
 struct SidecarClient::Worker
 {
     struct Run
     {
         std::string id;
-        size_t sequence = 0;
+        std::atomic_size_t sequence = 0;
+        size_t serial = 0;
+        bool reported_failure = false;
+        std::atomic_size_t first_gap = SIZE_MAX;
+
+        void defer(size_t number)
+        {
+            auto previous = first_gap.load();
+            while (number < previous && !first_gap.compare_exchange_weak(previous, number)) {
+            }
+            healthy = false;
+        }
+
+        bool durable = false;
+        std::atomic_bool initialized = false;
+        std::atomic_bool ready = false;
+        std::atomic_bool healthy = true;
         std::optional<std::chrono::steady_clock::time_point> started;
     };
 
@@ -308,56 +502,108 @@ struct SidecarClient::Worker
     std::atomic_uint64_t battle_generation = 0;
     json::value start = json::object {};
     std::shared_ptr<Run> current;
+    FactOutbox outbox;
     std::mutex mutex;
     std::condition_variable ready;
     std::deque<std::function<void()>> queue;
-    bool stopping = false;
+    std::function<void()> shadow;
+    std::atomic_bool stopping = false;
+    std::deque<std::function<void()>> writes;
+    std::thread writer;
+    std::thread replay;
+    std::string recover_before;
+    std::string deferred_id;
     std::thread thread;
+    std::thread shadow_thread;
 
     Worker(unsigned short port_, bool active_, bool battle_active_) :
         port(port_),
         active(active_),
-        battle_active(battle_active_),
-        thread([this] { work(); })
+        battle_active(battle_active_)
     {
+        thread = std::thread([this] { work(false); });
+        try {
+            shadow_thread = std::thread([this] { work(true); });
+            if (outbox.requested) {
+                writer = std::thread([this] { write_loop(); });
+                recover_before = FactOutbox::new_id();
+                replay = std::thread([this] { recover_loop(); });
+            }
+        }
+        catch (...) {
+            stop();
+            throw;
+        }
     }
 
-    ~Worker()
+    void stop()
     {
         {
             std::lock_guard lock(mutex);
             stopping = true;
+            ++battle_generation;
+            shadow = {};
         }
-        ready.notify_one();
-        thread.join();
+        ready.notify_all();
+        if (writer.joinable()) {
+            writer.join();
+        }
+        if (replay.joinable()) {
+            replay.join();
+        }
+        if (thread.joinable()) {
+            thread.join();
+        }
+        if (shadow_thread.joinable()) {
+            shadow_thread.join();
+        }
     }
 
-    bool submit(std::function<void()> job)
+    ~Worker() { stop(); }
+
+    bool submit(std::function<void()> job, bool observation = false)
     {
         {
             std::lock_guard lock(mutex);
-            if (queue.size() >= 16) {
+            if (stopping) {
+                return false;
+            }
+            if (observation) {
+                // Never accumulate stale shadow states behind an in-flight network request.
+                shadow = std::move(job);
+            }
+            else if (queue.size() >= 16) {
                 LogWarn << "Sidecar queue is full";
                 return false;
             }
-            queue.emplace_back(std::move(job));
+            else {
+                queue.emplace_back(std::move(job));
+            }
         }
-        ready.notify_one();
+        ready.notify_all();
         return true;
     }
 
-    void work()
+    void work(bool observation)
     {
         for (;;) {
             std::function<void()> job;
             {
                 std::unique_lock lock(mutex);
-                ready.wait(lock, [&] { return stopping || !queue.empty(); });
-                if (queue.empty()) {
-                    return;
+                ready.wait(lock, [&] { return stopping || (observation ? bool(shadow) : !queue.empty()); });
+                if (observation) {
+                    if (stopping) {
+                        return;
+                    }
+                    job = std::exchange(shadow, {});
                 }
-                job = std::move(queue.front());
-                queue.pop_front();
+                else {
+                    if (queue.empty()) {
+                        return;
+                    }
+                    job = std::move(queue.front());
+                    queue.pop_front();
+                }
             }
             try {
                 job();
@@ -365,6 +611,117 @@ struct SidecarClient::Worker
             catch (const std::exception& e) {
                 LogWarn << "Sidecar request failed" << e.what();
             }
+        }
+    }
+
+    void recover_loop()
+    {
+        for (;;) {
+            std::unique_lock lock(mutex);
+            if (stopping) {
+                return;
+            }
+            const auto before = recover_before;
+            const auto deferred = deferred_id;
+            lock.unlock();
+            try {
+                outbox.recover(port, before, deferred, stopping);
+            }
+            catch (const std::exception& e) {
+                LogWarn << "Sidecar outbox recovery unavailable" << e.what();
+            }
+            lock.lock();
+            ready.wait_for(lock, 30s, [this] { return stopping.load(); });
+        }
+    }
+
+    // The disk writer does not perform network I/O. Ordered delivery waits for
+    // the matching file, but the controller does not wait for a filesystem flush.
+    void write_loop()
+    {
+        for (;;) {
+            std::function<void()> next;
+            {
+                std::unique_lock lock(mutex);
+                ready.wait(lock, [&] { return stopping || !writes.empty(); });
+                if (writes.empty()) {
+                    return;
+                }
+                next = std::move(writes.front());
+                writes.pop_front();
+            }
+            next();
+        }
+    }
+
+    void fact(const std::shared_ptr<Run>& run, std::string route, json::value payload)
+    {
+        const bool opening = route == "/v1/run/start";
+        payload["run_id"] = run->id;
+        const auto number = ++run->serial;
+        auto task = std::make_shared<std::packaged_task<FactOutbox::Path()>>([this, run, number, route, payload] {
+            const auto file = outbox.save(route, payload, number);
+            if (file.empty()) {
+                run->healthy = false;
+                LogWarn << "Sidecar outbox write failed, keeping native decisions" << run->id << route;
+            }
+            return file;
+        });
+        auto saved = task->get_future().share();
+        {
+            std::lock_guard lock(mutex);
+            writes.emplace_back([task] { (*task)(); });
+        }
+        ready.notify_all();
+        const bool queued =
+            submit([this, run, number, saved, opening, route = std::move(route), payload = std::move(payload)] {
+                bool ok = false;
+                try {
+                    const auto& file = saved.get();
+                    // A later settlement must not overtake a lost investment or receipt.
+                    if (number < run->first_gap.load() && (opening || run->ready)) {
+                        ok = FactOutbox::deliver(port, route, payload, file);
+                        if (file.empty() && ok && !run->reported_failure) {
+                            run->reported_failure = true;
+                            json::value diagnostic = json::object {
+                                { "run_id", run->id },
+                                { "request_id", "fault-outbox" },
+                                { "engineering_fault",
+                                  json::object { { "kind", "persistence" }, { "reason", "outbox_write_failed" } } }
+                            };
+                            if (!FactOutbox::deliver(port, "/v1/run/sync", diagnostic, {})) {
+                                LogWarn << "Sidecar outbox fault notification failed" << run->id;
+                            }
+                        }
+                    }
+                }
+                catch (const std::exception& e) {
+                    LogWarn << "Sidecar outbox delivery error" << e.what();
+                }
+                if (!ok) {
+                    run->defer(number);
+                    LogWarn << "Sidecar outbox unacknowledged" << run->id << route;
+                }
+                if (!ok || opening) {
+                    std::lock_guard lock(mutex);
+                    if (opening) {
+                        recover_before = run->id;
+                    }
+                    if (!ok) {
+                        deferred_id = run->id;
+                    }
+                }
+                if (opening) {
+                    run->ready = ok;
+                    run->initialized = true;
+                }
+            });
+        if (!queued) {
+            run->defer(number);
+            if (opening) {
+                run->initialized = true;
+            }
+            LogWarn << "Sidecar outbox deferred" << run->id;
         }
     }
 };
@@ -426,31 +783,40 @@ std::future<std::optional<json::value>> SidecarClient::request_battle_plan(json:
     const auto generation = ++m_worker->battle_generation;
     auto promise = std::make_shared<std::promise<std::optional<json::value>>>();
     auto future = promise->get_future();
-    if (!m_worker->submit([worker = m_worker.get(),
-                           run = m_worker->current,
-                           data = std::move(data),
-                           replan,
-                           deadline,
-                           generation,
-                           promise]() mutable {
-            auto expired = [&] {
-                return generation != worker->battle_generation || std::chrono::steady_clock::now() >= deadline;
-            };
-            if (run->id.empty() || expired()) {
-                promise->set_value(std::nullopt);
-                return;
-            }
-            data["run_id"] = run->id;
-            data["request_id"] = std::to_string(++run->sequence);
-            auto reply = sidecar_post(worker->port, replan ? L"/v1/battle/replan" : L"/v1/battle/plan", data);
-            if (expired()) {
-                reply.reset();
-            }
-            else if (!reply) {
-                LogWarn << "Sidecar battle request unavailable" << run->id << run->sequence;
-            }
-            promise->set_value(std::move(reply));
-        })) {
+    if (!m_worker->submit(
+            [worker = m_worker.get(),
+             run = m_worker->current,
+             data = std::move(data),
+             replan,
+             deadline,
+             generation,
+             promise]() mutable {
+                auto expired = [&] {
+                    return generation != worker->battle_generation || std::chrono::steady_clock::now() >= deadline;
+                };
+                // Start is published by the ordered worker. Battle requests never observe a partial ID.
+                while (!run->initialized && !expired()) {
+                    std::this_thread::sleep_for(5ms);
+                }
+                if (expired() || !run->initialized || !run->ready || !run->healthy) {
+                    promise->set_value(std::nullopt);
+                    return;
+                }
+                data["run_id"] = run->id;
+                data["request_id"] = std::to_string(++run->sequence);
+                if (run->durable) {
+                    data["mode"] = worker->battle_active ? "active" : "shadow";
+                }
+                auto reply = sidecar_post(worker->port, replan ? L"/v1/battle/replan" : L"/v1/battle/plan", data);
+                if (expired()) {
+                    reply.reset();
+                }
+                else if (!reply) {
+                    LogWarn << "Sidecar battle request unavailable" << run->id << data.get("request_id", std::string());
+                }
+                promise->set_value(std::move(reply));
+            },
+            !m_worker->battle_active)) {
         return {};
     }
     return future;
@@ -492,16 +858,26 @@ void SidecarClient::ensure_run_started(bool observed_start)
     if (observed_start) {
         run->started = std::chrono::steady_clock::now();
     }
-    if (m_worker->submit([port = m_worker->port, run, payload = m_worker->start]() mutable {
-            const auto target = sidecar_start_payload();
-            if (target.contains("memory_path")) {
-                payload["memory_path"] = target.at("memory_path");
-            }
+    auto payload = m_worker->start;
+    const auto target = sidecar_start_payload();
+    if (target.contains("memory_path")) {
+        payload["memory_path"] = target.at("memory_path");
+    }
+    if (m_worker->outbox.requested) {
+        run->durable = true;
+        run->id = FactOutbox::new_id();
+        m_worker->current = run;
+        m_worker->fact(run, "/v1/run/start", std::move(payload));
+        return;
+    }
+    if (m_worker->submit([port = m_worker->port, run, payload = std::move(payload)] {
             auto reply = sidecar_post(port, L"/v1/run/start", payload);
             if (reply) {
                 run->id = reply->get("run_id", std::string());
             }
-            if (run->id.empty()) {
+            run->ready = !run->id.empty();
+            run->initialized = true;
+            if (!run->ready) {
                 LogWarn << "Sidecar run start failed";
             }
         })) {
@@ -509,12 +885,19 @@ void SidecarClient::ensure_run_started(bool observed_start)
     }
 }
 
-static bool sidecar_sync(unsigned short port, const std::string& run_id, size_t sequence, json::value data)
+static bool sidecar_sync(
+    unsigned short port,
+    const std::string& run_id,
+    size_t sequence,
+    json::value data,
+    bool durable = false)
 {
     data["run_id"] = run_id;
     data["request_id"] = std::to_string(sequence);
     auto reply = sidecar_post(port, L"/v1/run/sync", data);
-    if (!reply || reply->get("run_id", std::string()) != run_id) {
+    if (!reply || reply->get("run_id", std::string()) != run_id ||
+        (durable &&
+         (!reply->get("durable", false) || reply->get("request_id", std::string()) != std::to_string(sequence)))) {
         LogWarn << "Sidecar run sync failed" << run_id << sequence;
         return false;
     }
@@ -551,6 +934,11 @@ void SidecarClient::sync_observation(json::value state)
     }
     ensure_run_started();
     if (!m_worker->current) {
+        return;
+    }
+    if (auto run = m_worker->current; run->durable) {
+        state["request_id"] = std::to_string(++run->sequence);
+        m_worker->fact(run, "/v1/run/sync", std::move(state));
         return;
     }
     m_worker->submit([port = m_worker->port, run = m_worker->current, state = std::move(state)]() mutable {
@@ -590,27 +978,37 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
     if (!m_worker->current) {
         return { on_failure };
     }
-    // Only the FIFO worker reads or writes the binding. A timeout can enqueue facts
-    // while the HTTP call is still in progress without reading a partially assigned ID.
-    auto binding = std::make_shared<std::string>();
+    // Allocate IDs before enqueue. A late decision must never change the identity
+    // of a native action already recorded on the task thread.
+    const auto snapshot_id = ++m_worker->current->sequence;
+    const auto request_id = std::to_string(++m_worker->current->sequence);
     MacroDecision result { on_failure };
-    result.report = [worker = m_worker.get(), run = m_worker->current, binding](json::value receipt) {
-        worker->submit([worker, run, binding, receipt = std::move(receipt)]() mutable {
-            if (binding->empty() || run->id.empty()) {
+    result.report = [worker = m_worker.get(), run = m_worker->current, request_id](json::value receipt) {
+        receipt["request_id"] = request_id;
+        if (receipt.get("phase", std::string()) == "execution") {
+            receipt["mode"] = worker->active ? "active" : "shadow";
+        }
+        if (run->durable) {
+            worker->fact(run, "/v1/run/receipt", std::move(receipt));
+            return;
+        }
+        worker->submit([worker, run, request_id, receipt = std::move(receipt)]() mutable {
+            if (run->id.empty()) {
                 return;
             }
-            receipt["request_id"] = *binding;
             receipt["run_id"] = run->id;
-            if (receipt.get("phase", std::string()) == "execution") {
-                receipt["mode"] = worker->active ? "active" : "shadow";
-            }
             auto ack = sidecar_post(worker->port, L"/v1/run/receipt", receipt);
             if (!ack || ack->get("run_id", std::string()) != run->id ||
-                ack->get("request_id", std::string()) != *binding) {
-                LogWarn << "Unacknowledged macro receipt" << run->id << *binding << receipt.get("phase", std::string());
+                ack->get("request_id", std::string()) != request_id) {
+                LogWarn << "Unacknowledged macro receipt" << run->id << request_id
+                        << receipt.get("phase", std::string());
             }
         });
     };
+    if (!m_worker->current->healthy) {
+        result.decision_reason = "accounting_unavailable";
+        return result;
+    }
     const auto observed =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
             .count();
@@ -620,7 +1018,8 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
     auto deadline = std::chrono::steady_clock::now() + sidecar_timeout();
     auto job = [port = m_worker->port,
                 active = m_worker->active,
-                binding,
+                request_id,
+                snapshot_id,
                 observed,
                 run = m_worker->current,
                 scene = std::move(scene),
@@ -637,8 +1036,11 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
                 balance,
                 promise,
                 deadline]() mutable {
-        if (run->id.empty() || std::chrono::steady_clock::now() >= deadline ||
-            !sidecar_sync(port, run->id, ++run->sequence, std::move(state)) ||
+        if (!run->ready || !run->healthy || std::chrono::steady_clock::now() >= deadline) {
+            promise->set_value({ safe_native, "unavailable_or_expired" });
+            return;
+        }
+        if (!sidecar_sync(port, run->id, snapshot_id, std::move(state), run->durable) ||
             std::chrono::steady_clock::now() >= deadline) {
             promise->set_value({ safe_native, "sync_failed" });
             return;
@@ -657,7 +1059,6 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
             }
             rows.push_back(std::move(row));
         }
-        auto request_id = std::to_string(++run->sequence);
         // The signature binds the reply to this observation. Encounter admission separately compares
         // the full layout and verified handler again on the controller thread before any changed click.
         const auto page = json::value(json::array { scene, name, page_context, balance, rows }).to_string();
@@ -682,7 +1083,6 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
             promise->set_value({ safe_native, "expired_before_request" });
             return;
         }
-        *binding = request_id;
         data["mode"] = active ? "active" : "shadow";
         data["observed_at_ms"] = observed;
         data["ttl_ms"] = remaining;
@@ -731,7 +1131,8 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
             { safe_native, action == "USE_NATIVE" && !reply->contains("candidate_id") ? "native" : "rejected" });
     };
     if (!m_worker->submit(std::move(job))) {
-        return { on_failure };
+        result.decision_reason = "queue_full";
+        return result;
     }
     if (!m_worker->active) {
         result.decision_reason = "shadow";
