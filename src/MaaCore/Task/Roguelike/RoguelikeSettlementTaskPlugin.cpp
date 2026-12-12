@@ -1,6 +1,7 @@
 #include "RoguelikeSettlementTaskPlugin.h"
 
 #include <charconv>
+#include <chrono>
 #include <string_view>
 
 #include "Config/GeneralConfig.h"
@@ -10,6 +11,41 @@
 #include "Utils/DebugImageHelper.hpp"
 #include "Vision/Matcher.h"
 #include "Vision/RegionOCRer.h"
+
+namespace
+{
+// The three overview rows share a narrow white divider. The animated statistics page
+// shares the title, but never this divider, even before the confirmation tick appears.
+bool has_overview_divider(const cv::Mat& frame)
+{
+    if (frame.size() != cv::Size(1280, 720) || frame.type() != CV_8UC3) {
+        return false;
+    }
+    for (int x = 248; x <= 255; ++x) {
+        bool all_rows = true;
+        for (int y : { 221, 385, 580 }) {
+            int count = 0;
+            for (int dy = 0; dy < 90; ++dy) {
+                const auto* row = frame.ptr<cv::Vec3b>(y + dy);
+                const auto& line = row[x];
+                const auto& edge = row[x - 4];
+                if (line[0] >= 175 && line[1] >= 175 && line[2] >= 175 && edge[0] < 140 && edge[1] < 140 &&
+                    edge[2] < 140) {
+                    ++count;
+                }
+            }
+            if (count < 70) {
+                all_rows = false;
+                break;
+            }
+        }
+        if (all_rows) {
+            return true;
+        }
+    }
+    return false;
+}
+}
 
 bool asst::RoguelikeSettlementTaskPlugin::verify(AsstMsg msg, const json::value& details) const
 {
@@ -111,18 +147,18 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
         return title.analyze().has_value();
     };
 
-    // The defeat transition may have advanced to statistics before this plugin starts.
-    // Only suppress navigation. The final frame still needs independent verification.
-    if (jie_garden && !m_game_pass && is_statistics(ctrler()->get_image())) {
-        LogInfo << __FUNCTION__ << "Statistics already visible, skipping advance";
+    bool ready = false;
+    if (jie_garden && !m_game_pass) {
+        ready = wait_for_jie_garden_defeat();
     }
     else {
         const auto& rect = Task.get("Roguelike@ClickToStartPoint")->specific_rect;
         ctrler()->click(rect);
         sleep(task->pre_delay);
+        ready = wait_for_whole_page();
     }
 
-    if (!wait_for_whole_page()) {
+    if (!ready) {
         Log.error(__FUNCTION__, "wait for whole page failed");
         save_img(ctrler()->get_image(), utils::path("debug") / utils::path("roguelike"), "Page2_Error");
         sync_settlement("statistics_timeout", json::object {});
@@ -138,6 +174,7 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
         }
         if (!is_statistics(image)) {
             LogWarn << __FUNCTION__ << "Unverified settlement page";
+            save_img(image, utils::path("debug") / utils::path("roguelike"), "Page2_Mismatch");
             sync_settlement("statistics_page_mismatch", json::object {});
             return true;
         }
@@ -220,6 +257,42 @@ bool asst::RoguelikeSettlementTaskPlugin::get_settlement_info(json::value& info,
     }
 
     return true;
+}
+
+bool asst::RoguelikeSettlementTaskPlugin::wait_for_jie_garden_defeat()
+{
+    using Clock = std::chrono::steady_clock;
+    auto deadline = Clock::now() + std::chrono::seconds(12);
+    bool previous_overview = false;
+    bool advanced = false;
+    while (!need_exit() && Clock::now() < deadline) {
+        const auto image = ctrler()->get_image();
+        if (!image.empty()) {
+            Matcher tick(image);
+            tick.set_task_info("JieGarden@RoguelikeSettlementConfirm");
+            if (const auto hit = tick.analyze()) {
+                // This may also be the level-up prompt. Never click it here.
+                // The final frame still requires both the lower tick and the title.
+                LogInfo << __FUNCTION__ << "Confirmation y" << hit->rect.y << "advanced" << advanced;
+                return true;
+            }
+        }
+        bool overview = false;
+        if (!advanced && has_overview_divider(image)) {
+            Matcher title(image);
+            title.set_task_info("JieGarden@Roguelike@MissionFailedFlag2");
+            overview = title.analyze().has_value();
+        }
+        if (overview && previous_overview && !need_exit() && Clock::now() < deadline) {
+            LogInfo << __FUNCTION__ << "Verified overview twice, advancing once";
+            ctrler()->click(Task.get("Roguelike@ClickToStartPoint")->specific_rect);
+            advanced = true;
+            deadline = Clock::now() + std::chrono::seconds(12);
+        }
+        previous_overview = overview;
+        sleep(300);
+    }
+    return false;
 }
 
 bool asst::RoguelikeSettlementTaskPlugin::wait_for_whole_page()
