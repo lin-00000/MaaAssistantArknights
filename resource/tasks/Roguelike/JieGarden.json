@@ -1618,6 +1618,27 @@
         "specialParams": [150, 0, 20, 0],
         "postDelay": 500
     },
+    "JieGarden@Roguelike@CandleVisibleHeader": {
+        "baseTask": "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar",
+        "template": [
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-43.png",
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-48.png",
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-Masked43.png",
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-Masked48.png"
+        ],
+        "templThreshold": [0.8, 0.8, 0.85, 0.85],
+        "roi": [835, 34, 40, 601]
+    },
+    "JieGarden@Roguelike@CandleVisibleHeaderEnabled": {
+        "baseTask": "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-Enabled",
+        "template": [
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-43.png",
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-48.png",
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-Masked43.png",
+            "JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar-Masked48.png"
+        ],
+        "templThreshold": [0.8, 0.8, 0.85, 0.85]
+    },
     "JieGarden@RoguelikeEncounterOptionAnalyzer-Option": {
         "doc": ["匹配事件选项时，应用于 Matcher 的配置任务", "| specificRect: 截取事件选项的 templ 时所使用的 rect"],
         "template": "empty.png",

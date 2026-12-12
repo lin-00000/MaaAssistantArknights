@@ -228,7 +228,7 @@ std::optional<std::string> asst::RoguelikeStageEncounterTaskPlugin::handle_singl
     // 界园只操作本次识别的选项，失败后结束当前事件处理。
     if (theme == RoguelikeTheme::JieGarden) {
         reset_option_list_and_view_data();
-        if (update_option_list()) {
+        if (read_initial_candle(event) || update_option_list()) {
             if (const auto selected = select_event_option(plan_from_event(event, choose_option), event.name)) {
                 report_selected_option(event, *selected, nullptr);
                 if (!selected->continuation.empty()) {
@@ -701,7 +701,19 @@ bool asst::RoguelikeStageEncounterTaskPlugin::select_analyzed_option(size_t inde
             }
         }
         else if (!option_clicked || observed_at >= next_click) {
-            if (!update_view(image)) {
+            if (m_direct_candle) {
+                const auto& events = RoguelikeStageEncounter.get_events(m_config->get_theme(), m_config->get_mode());
+                const auto y = verified_option_y(events.at("烛堂"), index, option_layout(m_option_list), image);
+                if (!y) {
+                    hold_continuation("native_candle_layout_changed");
+                    return false;
+                }
+                reset_view();
+                m_view_begin = index;
+                m_view_end = index + 1;
+                m_option_y_in_view[index] = *y;
+            }
+            else if (!update_view(image)) {
                 return false;
             }
 
@@ -787,6 +799,7 @@ cv::Mat asst::RoguelikeStageEncounterTaskPlugin::get_event_image()
 
 void asst::RoguelikeStageEncounterTaskPlugin::reset_option_list_and_view_data()
 {
+    m_direct_candle = false;
     m_option_list.clear();
     reset_view();
 }

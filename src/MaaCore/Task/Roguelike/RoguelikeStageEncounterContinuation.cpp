@@ -1,13 +1,16 @@
 #include "RoguelikeStageEncounterTaskPlugin.h"
 
 #include <algorithm>
+#include <array>
 
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
+#include "MaaUtils/NoWarningCV.hpp"
 #include "Task/ProcessTask.h"
 #include "Utils/Logger.hpp"
 #include "Vision/Miscellaneous/PipelineAnalyzer.h"
+#include "Vision/MultiMatcher.h"
 #include "Vision/OCRer.h"
 
 namespace asst::jiegarden
@@ -52,6 +55,49 @@ static Rect branch_title_roi(const std::string& handler)
     return { 140, 457, handler == "CandleV1" ? 69 : 110, 74 };
 }
 
+static RoguelikeEncounterOptionAnalyzer::ResultOpt full_candle_view(const cv::Mat& image)
+{
+    const auto header_task = Task.get<MatchTaskInfo>("JieGarden@Roguelike@CandleVisibleHeader");
+    const auto enabled_task = Task.get<MatchTaskInfo>("JieGarden@Roguelike@CandleVisibleHeaderEnabled");
+    if (!header_task || !enabled_task || image.cols != 1280 || image.rows != 720 ||
+        !text_rect(image, branch_title_roi("CandleV1"), "烛堂")) {
+        return std::nullopt;
+    }
+    MultiMatcher headers(image);
+    headers.set_task_info(header_task);
+    auto rows = headers.analyze();
+    constexpr std::array<const char*, 4> labels { "燃烛", "向秉烛人们证明自己", "借用司岁台库存", "离开" };
+    constexpr std::array<int, 4> widths { 59, 229, 179, 60 };
+    if (!rows || rows->size() != labels.size()) {
+        return std::nullopt;
+    }
+    std::ranges::sort(*rows, [](const auto& lhs, const auto& rhs) { return lhs.rect.y < rhs.rect.y; });
+    RoguelikeEncounterOptionAnalyzer::Result options;
+    for (size_t i = 0; i < labels.size(); ++i) {
+        const auto& header = rows->at(i).rect;
+        if (header.x != 835 || header.width != 40 || header.height != 43 || header.y < 34 ||
+            header.y + header.height > 635 || (i && std::abs(header.y - rows->at(i - 1).rect.y - 165) > 3)) {
+            return std::nullopt;
+        }
+        const auto glyph = text_rect(image, { 876, header.y + 6, widths[i], 33 }, labels[i]);
+        if (!glyph || glyph->area() <= 0) {
+            return std::nullopt;
+        }
+        Matcher active(image(cv::Rect(header.x, header.y, header.width, header.height)));
+        active.set_task_info(enabled_task);
+        const bool enabled = active.analyze().has_value();
+        cv::Mat gray;
+        cv::cvtColor(image(cv::Rect(glyph->x, glyph->y, glyph->width, glyph->height)), gray, cv::COLOR_BGR2GRAY);
+        double low = 0, high = 0;
+        cv::minMaxLoc(gray, &low, &high);
+        if (high - low < 30 || (enabled ? high < 165 : high > 130)) {
+            return std::nullopt;
+        }
+        options.push_back({ enabled, image(cv::Rect(835, header.y, 300, 43)), labels[i], header.y });
+    }
+    return options;
+}
+
 static bool candle_page(const cv::Mat& image)
 {
     return text_rect(image, { 1030, 630, 250, 87 }, "确认秉烛") && text_rect(image, { 865, 635, 172, 82 }, "放弃");
@@ -74,8 +120,24 @@ static bool bosky_map_visible(const cv::Mat& image)
 
 void asst::RoguelikeStageEncounterTaskPlugin::reset_in_run_variables()
 {
+    m_direct_candle = false;
     m_continuation_task.clear();
     m_pending_override.clear();
+}
+
+bool asst::RoguelikeStageEncounterTaskPlugin::read_initial_candle(const Config::RoguelikeEvent& event)
+{
+    if (event.name != "烛堂" || event.continuation_handler != "CandleV1" || event.option_num != 4 || need_exit()) {
+        return false;
+    }
+    auto options = jiegarden::full_candle_view(ctrler()->get_image());
+    if (!options) {
+        return false;
+    }
+    m_option_list = std::move(*options);
+    m_direct_candle = true;
+    report_analyzed_options();
+    return true;
 }
 
 std::vector<std::string> asst::RoguelikeStageEncounterTaskPlugin::option_layout(const OptionAnalyzer::Result& options)
@@ -172,7 +234,8 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
 std::optional<int> asst::RoguelikeStageEncounterTaskPlugin::verified_option_y(
     const Config::RoguelikeEvent& event,
     size_t index,
-    const std::vector<std::string>& layout)
+    const std::vector<std::string>& layout,
+    const cv::Mat& observed)
 {
     const Rect title_roi = jiegarden::branch_title_roi(event.continuation_handler);
     const auto& theme = m_config->get_theme();
@@ -202,7 +265,15 @@ std::optional<int> asst::RoguelikeStageEncounterTaskPlugin::verified_option_y(
         }
         return View { static_cast<size_t>(hit - layout.begin()), reader.get_result() };
     };
-    auto frame = ctrler()->get_image();
+    auto frame = observed.empty() ? ctrler()->get_image() : observed;
+    if (event.name == "烛堂" && event.continuation_handler == "CandleV1") {
+        if (auto full = jiegarden::full_candle_view(frame)) {
+            if (option_layout(*full) != layout || index >= full->size() || !full->at(index).enabled) {
+                return std::nullopt;
+            }
+            return full->at(index).merged_y;
+        }
+    }
     auto view = read_view(frame);
     if (!view) {
         return std::nullopt;
