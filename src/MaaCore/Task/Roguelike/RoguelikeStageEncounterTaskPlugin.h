@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <string_view>
@@ -72,8 +73,17 @@ private:
         verified_option_y(const Config::RoguelikeEvent& event, size_t index, const std::vector<std::string>& layout);
     std::optional<SelectedOption>
         select_jiegarden_option(const Config::RoguelikeEvent& event, size_t native, bool used_fallback);
-    bool
-        click_guarded_option(const Config::RoguelikeEvent& event, size_t index, const std::vector<std::string>& layout);
+    enum class GuardedClick
+    {
+        Confirmed,
+        ExpiredBeforeInput,
+        Unconfirmed
+    };
+    GuardedClick click_guarded_option(
+        const Config::RoguelikeEvent& event,
+        size_t index,
+        const std::vector<std::string>& layout,
+        std::chrono::steady_clock::time_point apply_by = std::chrono::steady_clock::time_point::max());
     bool resume_visible_continuation(const cv::Mat& image, bool title_unknown);
     bool route_continuation(const std::string& handler);
     bool handle_continuation_page();

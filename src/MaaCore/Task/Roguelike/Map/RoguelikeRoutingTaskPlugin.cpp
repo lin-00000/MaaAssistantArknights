@@ -147,7 +147,7 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 return 0;
             });
             m_map.update_node_costs();
-            const auto choice = choose_next_node(30);
+            const auto choice = select_next_node(30);
             if (!choice) {
                 return true;
             }
@@ -166,10 +166,6 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 Task.set_task_base("RoguelikeRoutingAction", "JieGarden@RoguelikeRoutingAction-ExitThenAbandon");
             }
             else {
-                const int next_node_x = m_left_most_column_x_in_view;
-                const int next_node_y = m_map.get_node_y(next_node);
-                Point next_node_center = Point(next_node_x + m_node_width / 2, next_node_y + m_node_height / 2);
-                ctrler()->click(next_node_center);
                 sleep(200);
 
                 Task.set_task_base(
@@ -208,7 +204,7 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 return 0;
             });
             m_map.update_node_costs();
-            const auto choice = choose_next_node(2);
+            const auto choice = select_next_node(2);
             if (!choice) {
                 return true;
             }
@@ -227,10 +223,6 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 Task.set_task_base("RoguelikeRoutingAction", "JieGarden@RoguelikeRoutingAction-ExitThenAbandon");
             }
             else {
-                const int next_node_x = m_left_most_column_x_in_view;
-                const int next_node_y = m_map.get_node_y(next_node);
-                Point next_node_center = Point(next_node_x + m_node_width / 2, next_node_y + m_node_height / 2);
-                ctrler()->click(next_node_center);
                 sleep(200);
 
                 Task.set_task_base(
@@ -531,38 +523,63 @@ void asst::RoguelikeRoutingTaskPlugin::refresh_following_combat_nodes()
     }
 }
 
-std::optional<size_t> asst::RoguelikeRoutingTaskPlugin::choose_next_node(int restart_cost) const
+std::optional<size_t> asst::RoguelikeRoutingTaskPlugin::select_next_node(int restart_cost) const
 {
     const auto fallback = m_map.get_next_node();
-    if (!m_config->sidecar.enabled() || m_map.get_node_cost(fallback) >= restart_cost) {
-        return fallback;
+    if (m_map.get_node_cost(fallback) >= restart_cost) {
+        return fallback; // Leave the configured restart path to the caller.
     }
-    std::vector<SidecarClient::Candidate> candidates;
-    for (auto node : m_map.get_node_succs(m_map.get_curr_pos())) {
-        if (!m_map.get_node_visited(node) && m_map.get_node_cost(node) < restart_cost) {
-            candidates.push_back({ node, type2name(m_map.get_node_type(node)) });
-        }
-    }
-    const auto choice =
-        m_config->sidecar
-            .decide_macro("route_fork", std::move(candidates), fallback, sidecar_state(ctrler()->get_image()))
-            .value_or(fallback);
-    if (choice != fallback) {
-        const auto& theme = m_config->get_theme();
+    const auto& theme = m_config->get_theme();
+    const auto node_rect = [&](size_t index) {
         const int x = theme == RoguelikeTheme::JieGarden
                           ? m_left_most_column_x_in_view
-                          : m_selected_x + (m_map.get_node_column(choice) == m_selected_column ? 0 : m_column_offset);
-        Matcher node(ctrler()->get_image());
-        node.set_task_info(theme + "@RoguelikeRoutingNodeAnalyze");
-        node.set_roi({ x, m_map.get_node_y(choice), m_node_width, m_node_height });
-        const auto result = node.analyze();
-        if (!result || RoguelikeMapInfo.templ2type(theme, result->templ_name) != m_map.get_node_type(choice)) {
-            LogWarn << __FUNCTION__ << "Route node changed before selection" << choice;
-            m_task_ptr->set_enable(false);
-            return std::nullopt;
+                          : m_selected_x + (m_map.get_node_column(index) == m_selected_column ? 0 : m_column_offset);
+        return Rect { x, m_map.get_node_y(index), m_node_width, m_node_height };
+    };
+    const auto select = [&](size_t index) {
+        const auto rect = node_rect(index);
+        ctrler()->click(Point(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        return index;
+    };
+    if (m_config->sidecar.enabled()) {
+        std::vector<SidecarClient::Candidate> candidates;
+        for (auto node : m_map.get_node_succs(m_map.get_curr_pos())) {
+            if (!m_map.get_node_visited(node) && m_map.get_node_cost(node) < restart_cost) {
+                candidates.push_back({ node, type2name(m_map.get_node_type(node)) });
+            }
+        }
+        const auto decision = m_config->sidecar.decide_macro(
+            "route_fork",
+            std::move(candidates),
+            fallback,
+            sidecar_state(ctrler()->get_image()));
+        const auto next = decision.candidate.value_or(fallback);
+        if (next != fallback) {
+            const auto image = ctrler()->get_image();
+            const auto matches = [&](size_t index) {
+                Matcher node(image);
+                node.set_task_info(theme + "@RoguelikeRoutingNodeAnalyze");
+                node.set_roi(node_rect(index));
+                const auto result = node.analyze();
+                return result && RoguelikeMapInfo.templ2type(theme, result->templ_name) == m_map.get_node_type(index);
+            };
+            if (image.empty() || !matches(next)) {
+                LogWarn << __FUNCTION__ << "Route node changed before selection" << next;
+                m_task_ptr->set_enable(false);
+                return std::nullopt;
+            }
+            if (!decision.expired()) {
+                return select(next);
+            }
+            if (!matches(fallback)) {
+                LogWarn << __FUNCTION__ << "Native route node changed before fallback" << fallback;
+                m_task_ptr->set_enable(false);
+                return std::nullopt;
+            }
+            return select(fallback);
         }
     }
-    return choice;
+    return select(fallback);
 }
 
 void asst::RoguelikeRoutingTaskPlugin::navigate_route()
@@ -590,7 +607,7 @@ void asst::RoguelikeRoutingTaskPlugin::navigate_route()
 
     m_map.update_node_costs();
 
-    const auto choice = choose_next_node(1000);
+    const auto choice = select_next_node(1000);
     if (!choice) {
         return;
     }
@@ -602,11 +619,6 @@ void asst::RoguelikeRoutingTaskPlugin::navigate_route()
         return;
     }
 
-    const size_t next_node_column = m_map.get_node_column(next_node);
-    const int next_node_x = m_selected_x + (next_node_column == m_selected_column ? 0 : m_column_offset);
-    const int next_node_y = m_map.get_node_y(next_node);
-    Point next_node_center = Point(next_node_x + m_node_width / 2, next_node_y + m_node_height / 2);
-    ctrler()->click(next_node_center);
     sleep(200);
 
     if (m_map.get_node_type(next_node) == RoguelikeNodeType::Encounter) {

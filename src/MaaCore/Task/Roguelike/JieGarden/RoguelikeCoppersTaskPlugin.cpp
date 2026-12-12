@@ -156,20 +156,19 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
     }
 
     // 从待选通宝中选择拾取优先级最高的
-    auto max_pickup_it =
+    const auto native =
         std::max_element(m_pending_copper.begin(), m_pending_copper.end(), [](const auto& a, const auto& b) {
             return a.first.pickup_priority < b.first.pickup_priority;
         });
 
+    SidecarClient::MacroDecision choice;
     if (m_config->sidecar.enabled()) {
         std::vector<SidecarClient::Candidate> candidates;
         for (size_t index = 0; index < m_pending_copper.size(); ++index) {
             candidates.push_back({ index, m_pending_copper[index].first.name });
         }
-        const auto fallback = static_cast<size_t>(max_pickup_it - m_pending_copper.begin());
-        const auto choice =
-            m_config->sidecar.decide_macro("copper", std::move(candidates), fallback, sidecar_state(image));
-        max_pickup_it = m_pending_copper.begin() + choice.value_or(fallback);
+        const auto fallback = static_cast<size_t>(native - m_pending_copper.begin());
+        choice = m_config->sidecar.decide_macro("copper", std::move(candidates), fallback, sidecar_state(image));
         if (m_config->sidecar.macro_active()) {
             RoguelikeCoppersAnalyzer current(ctrler()->get_image());
             if (!current.analyze_pickup() ||
@@ -182,11 +181,10 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
         }
     }
 
-    LogInfo << __FUNCTION__ << "| selecting copper: " << max_pickup_it->first.name
-            << " with priority:" << max_pickup_it->first.pickup_priority;
-
-    // 点击选择的最优通宝
-    ctrler()->click(max_pickup_it->second);
+    const auto selected = choice.candidate && !choice.expired() ? m_pending_copper.begin() + *choice.candidate : native;
+    ctrler()->click(selected->second);
+    LogInfo << __FUNCTION__ << "| selecting copper: " << selected->first.name
+            << " with priority:" << selected->first.pickup_priority;
 
 #ifdef ASST_DEBUG
     // 保存调试图像

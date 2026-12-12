@@ -126,17 +126,27 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
             event.name,
             { slot },
             json::value(page).to_string());
-        if (choice && *choice == slot) {
+        if (choice.candidate == slot && !choice.expired()) {
             std::filesystem::create_directories(marker.parent_path(), marker_error);
             if (!marker_error && std::filesystem::create_directory(marker, marker_error)) {
                 m_pending_override = marker;
-                if (!click_guarded_option(event, slot - 1, layout)) {
+                const auto result = click_guarded_option(event, slot - 1, layout, choice.apply_by);
+                if (result == GuardedClick::Unconfirmed) {
                     hold_continuation("page_changed_or_selection_unconfirmed");
                     return std::nullopt;
                 }
-                return SelectedOption { slot - 1, false, handler };
+                if (result == GuardedClick::Confirmed) {
+                    return SelectedOption { slot - 1, false, handler };
+                }
+                // The proposal expired before any input was issued. Release only our own
+                // reservation and revalidate the native choice on the current page.
+                std::filesystem::remove(m_pending_override, marker_error);
+                m_pending_override.clear();
+                LogInfo << "Encounter proposal expired before input; rechecking native choice" << event.name;
             }
-            LogWarn << __FUNCTION__ << "Continuation already pending or marker unavailable" << handler;
+            else {
+                LogWarn << __FUNCTION__ << "Continuation already pending or marker unavailable" << handler;
+            }
         }
         // A slow or rejected proposal must not send the native click to a different page.
         if (!verified_option_y(event, native - 1, layout)) {
@@ -147,7 +157,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
 
     // A native selection can itself lead to one of the known successors.
     if (has_handler && target != m_option_list.end() && native == slot) {
-        if (!click_guarded_option(event, slot - 1, layout)) {
+        if (click_guarded_option(event, slot - 1, layout) != GuardedClick::Confirmed) {
             hold_continuation("native_branch_unconfirmed");
             return std::nullopt;
         }
@@ -227,42 +237,46 @@ std::optional<int> asst::RoguelikeStageEncounterTaskPlugin::verified_option_y(
     return target.enabled ? std::optional(target.merged_y) : std::nullopt;
 }
 
-bool asst::RoguelikeStageEncounterTaskPlugin::click_guarded_option(
+asst::RoguelikeStageEncounterTaskPlugin::GuardedClick asst::RoguelikeStageEncounterTaskPlugin::click_guarded_option(
     const Config::RoguelikeEvent& event,
     size_t index,
-    const std::vector<std::string>& layout)
+    const std::vector<std::string>& layout,
+    std::chrono::steady_clock::time_point apply_by)
 {
     auto y = verified_option_y(event, index, layout);
     if (!y) {
-        return false;
+        return GuardedClick::Unconfirmed;
     }
     const Rect title_roi = jiegarden::branch_title_roi(event.continuation_handler);
     Rect rect = Task.get("JieGarden@RoguelikeEncounter-ClickOption")->specific_rect;
     rect.y = *y;
+    if (std::chrono::steady_clock::now() >= apply_by) {
+        return GuardedClick::ExpiredBeforeInput;
+    }
     if (need_exit() || !ctrler()->click(rect)) {
-        return false;
+        return GuardedClick::Unconfirmed;
     }
     bool confirmed = false;
     for (int i = 0; i < 20 && sleep(250); ++i) {
         const auto fresh = ctrler()->get_image();
         if (fresh.empty()) {
-            return false;
+            return GuardedClick::Unconfirmed;
         }
         if (jiegarden::history_or_candle_page(fresh, event.continuation_handler)) {
-            return true;
+            return GuardedClick::Confirmed;
         }
         if (!confirmed && jiegarden::text_rect(fresh, title_roi, event.name)) {
             Matcher confirm(fresh);
             confirm.set_task_info("JieGarden@Roguelike@StageEncounterLeaveConfirm");
             if (auto hit = confirm.analyze()) {
-                if (need_exit() || !ctrler()->click(hit->rect)) {
-                    return false;
+                if (need_exit() || std::chrono::steady_clock::now() >= apply_by || !ctrler()->click(hit->rect)) {
+                    return GuardedClick::Unconfirmed;
                 }
                 confirmed = true;
             }
         }
     }
-    return false;
+    return GuardedClick::Unconfirmed;
 }
 
 bool asst::RoguelikeStageEncounterTaskPlugin::resume_visible_continuation(const cv::Mat& image, bool title_unknown)

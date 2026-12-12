@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <set>
 #include <tuple>
 
@@ -37,6 +38,13 @@ protected:
 
 private:
     using ScannedCards = std::set<std::tuple<std::string, int, int>>;
+
+    struct RecruitOverride
+    {
+        const RoguelikeRecruitInfo& native;
+        std::chrono::steady_clock::time_point apply_by;
+    };
+
     // 尝试招募指定助战干员
     bool recruit_support_char(const std::string& name, const int max_refresh);
     // 招募指定的自有干员
@@ -53,7 +61,9 @@ private:
         const std::string& char_name,
         bool is_rtl = false,
         std::optional<int> expected_cost = std::nullopt,
-        const ScannedCards* scanned_cards = nullptr);
+        const ScannedCards* scanned_cards = nullptr,
+        const RecruitOverride* proposal = nullptr,
+        bool reverse_on_miss = false);
     static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
     bool stop_changed_recruit();
     // 选择干员

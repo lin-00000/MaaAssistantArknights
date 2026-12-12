@@ -55,7 +55,7 @@ private:
         const int& node_x,
         std::optional<std::reference_wrapper<cv::Mat>> image_draw_opt = std::nullopt);
     void refresh_following_combat_nodes();
-    std::optional<size_t> choose_next_node(int restart_cost) const;
+    std::optional<size_t> select_next_node(int restart_cost) const;
     void navigate_route();
     void update_selected_x();
 

@@ -393,7 +393,7 @@ void SidecarClient::sync_run(json::value state, bool game_pass)
     });
 }
 
-std::optional<size_t> SidecarClient::decide_macro(
+SidecarClient::MacroDecision SidecarClient::decide_macro(
     std::string scene,
     std::vector<Candidate> candidates,
     size_t fallback,
@@ -404,7 +404,7 @@ std::optional<size_t> SidecarClient::decide_macro(
 {
     const bool encounter = scene == "encounter";
     if (!m_worker || (encounter && (approved_ids.empty() || page_context.empty()))) {
-        return fallback;
+        return { fallback };
     }
     const bool priced_scene = scene == "shop" || scene == "recruit";
     const int balance = state.get("hud", scene == "shop" ? "ingots" : "hope", -1);
@@ -417,11 +417,11 @@ std::optional<size_t> SidecarClient::decide_macro(
         priced_scene && (native == candidates.end() || !selectable(*native)) ? std::nullopt : std::optional(fallback);
     const auto on_failure = m_worker->active ? safe_native : std::optional(fallback);
     if (candidates.empty() || candidates.size() > 128) {
-        return on_failure;
+        return { on_failure };
     }
     ensure_run_started();
     if (!m_worker->current) {
-        return on_failure;
+        return { on_failure };
     }
     auto promise = std::make_shared<std::promise<std::optional<size_t>>>();
     auto future = promise->get_future();
@@ -532,13 +532,17 @@ std::optional<size_t> SidecarClient::decide_macro(
         promise->set_value(safe_native);
     };
     if (!m_worker->submit(std::move(job)) || !m_worker->active) {
-        return on_failure;
+        return { on_failure };
     }
     // Release the caller's promise so worker exceptions wake the waiter with a broken promise.
     promise.reset();
     if (future.wait_until(deadline) == std::future_status::ready && std::chrono::steady_clock::now() < deadline) {
         try {
-            return future.get();
+            const auto selected = future.get();
+            if (selected && *selected != fallback) {
+                return { selected, deadline };
+            }
+            return { selected };
         }
         catch (const std::future_error& e) {
             LogWarn << "Sidecar decision unavailable" << e.what();
@@ -547,7 +551,7 @@ std::optional<size_t> SidecarClient::decide_macro(
     else {
         LogWarn << "Sidecar decision timed out";
     }
-    return on_failure;
+    return { on_failure };
 }
 }
 #else
@@ -596,7 +600,7 @@ void SidecarClient::sync_run(json::value, bool)
 {
 }
 
-std::optional<size_t> SidecarClient::decide_macro(
+SidecarClient::MacroDecision SidecarClient::decide_macro(
     std::string,
     std::vector<Candidate>,
     size_t fallback,
@@ -605,7 +609,7 @@ std::optional<size_t> SidecarClient::decide_macro(
     std::vector<size_t>,
     std::string)
 {
-    return fallback;
+    return { fallback };
 }
 }
 #endif

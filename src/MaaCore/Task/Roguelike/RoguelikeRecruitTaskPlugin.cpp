@@ -566,11 +566,12 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         }
         auto state = sidecar_state(image, true);
         const int original_hope = state.get("hud", "hope", -1);
-        const auto choice = m_config->sidecar.decide_macro(
+        const auto decision = m_config->sidecar.decide_macro(
             "recruit",
             std::move(candidates),
             selected_oper - recruit_list.begin(),
             std::move(state));
+        const auto choice = decision.candidate;
         if (guarded) {
             const auto current = ctrler()->get_image();
             if (!same_recruit_page(image, current) ||
@@ -586,6 +587,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 }
                 return true;
             }
+            if (decision.expired() && (!selected_oper->hope_cost ||
+                                       (*selected_oper->hope_cost > 0 && *selected_oper->hope_cost > original_hope))) {
+                return stop_changed_recruit();
+            }
             // Resume from the end of the scanned list, checking every view before moving left.
             // The old batch of quick swipes had no intervening observation.
             if (scan_ended_on_unreadable_cards && !need_exit()) {
@@ -593,7 +598,13 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay);
             }
             const auto& target = recruit_list[*choice];
-            return recruit_appointed_char(target.name, true, target.hope_cost, &scanned_cards);
+            const RecruitOverride proposal { *selected_oper, decision.apply_by };
+            return recruit_appointed_char(
+                target.name,
+                true,
+                target.hope_cost,
+                &scanned_cards,
+                target.name == selected_oper->name ? nullptr : &proposal);
         }
         if (!choice) {
             // ChooseOper normally continues to the confirm button; explicitly open the native give-up dialog.
@@ -655,7 +666,9 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     const std::string& char_name,
     bool is_rtl,
     std::optional<int> expected_cost,
-    const ScannedCards* scanned_cards)
+    const ScannedCards* scanned_cards,
+    const RecruitOverride* proposal,
+    bool reverse_on_miss)
 {
     LogTraceFunction;
     // 最大滑动次数
@@ -666,6 +679,19 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     // 是否凹直升
     bool start_with_elite_two = m_config->get_start_with_elite_two();
     bool only_start_with_elite_two = m_config->get_only_start_with_elite_two();
+    auto expired = [&] {
+        return proposal && std::chrono::steady_clock::now() >= proposal->apply_by;
+    };
+    auto resume_native = [&] {
+        const auto& native = proposal->native;
+        if (!native.hope_cost) {
+            return stop_changed_recruit();
+        }
+        LogInfo << "Recruitment override expired, locating native operator" << native.name;
+        // The native card may already have passed while following the proposal. Search the confirmed
+        // list in at most two bounded passes, checking its identity and cost again before selection.
+        return recruit_appointed_char(native.name, is_rtl, native.hope_cost, scanned_cards, nullptr, true);
+    };
 
     for (; i != SwipeTimes; ++i) {
         if (need_exit()) {
@@ -706,6 +732,9 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                         LogWarn << __FUNCTION__ << "Recruit cost or hope changed before selection" << char_name;
                         return scanned_cards ? stop_changed_recruit() : false;
                     }
+                }
+                if (expired()) {
+                    return resume_native();
                 }
                 // !get_run_for_collectible() 即当前没有在烧开水/水已经烧好了
                 // 需要凹直升且，要么已经烧好了水，要么只需要凹直升不需要烧水
@@ -752,6 +781,9 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         }
 
         // 没识别到目标干员，可能不在这一页，继续划动
+        if (expired()) {
+            return resume_native();
+        }
         if (is_rtl) {
             slowly_swipe(true);
         }
@@ -759,6 +791,12 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             slowly_swipe(false, max_oper_x - 200);
         }
         sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay);
+    }
+    if (expired()) {
+        return resume_native();
+    }
+    if (reverse_on_miss) {
+        return recruit_appointed_char(char_name, !is_rtl, expected_cost, scanned_cards);
     }
     Log.info(__FUNCTION__, "| Cannot find oper `" + char_name + "`");
     if (scanned_cards) {

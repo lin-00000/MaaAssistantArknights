@@ -25,6 +25,14 @@ public:
         bool enabled = true;
     };
 
+    struct MacroDecision
+    {
+        std::optional<size_t> candidate;
+        std::chrono::steady_clock::time_point apply_by = std::chrono::steady_clock::time_point::max();
+
+        bool expired() const { return std::chrono::steady_clock::now() >= apply_by; }
+    };
+
     SidecarClient();
     ~SidecarClient();
 
@@ -40,7 +48,7 @@ public:
     void reset_run();
     void ensure_run_started();
     void sync_run(json::value state, bool game_pass);
-    std::optional<size_t> decide_macro(
+    MacroDecision decide_macro(
         std::string scene,
         std::vector<Candidate> candidates,
         size_t fallback,

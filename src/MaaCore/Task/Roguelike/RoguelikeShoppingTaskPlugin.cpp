@@ -199,8 +199,8 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         // 这里仅点一下收藏品，原本的 ProcessTask 还会再点一下，但它是由 rect_move
         // 的，保证不会点出去 即 ProcessTask 多点的那一下会点到不影响的地方 然后继续走 next 里确认
         // or 取消等等的逻辑
-        Log.info("Ready to buy", goods.name);
         ctrler()->click(rect);
+        Log.info("Ready to buy", goods.name);
         if (strategy_shopping && m_blackflow_session) {
             m_pending_purchase = goods.name;
         }
@@ -335,44 +335,76 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         if (wallet) {
             state["hud"]["ingots"] = *wallet;
         }
-        const auto choice = m_config->sidecar.decide_macro("shop", candidates, 0, std::move(state));
-        if (choice) {
-            const auto& offer = offers[*choice];
-            auto purchase_rect = offer.label.item.rect;
-            if (m_config->sidecar.macro_active() && theme == RoguelikeTheme::JieGarden) {
-                const auto current = ctrler()->get_image();
-                OCRer names(current);
-                names.set_task_info("RoguelikeTraderShoppingOcr");
-                const auto labels = names.analyze();
-                const auto& item = offer.label.item;
-                const auto same_item = [&](const auto& entry) {
-                    // OCR can expand a name box during the shop animation. Require most of both
-                    // boxes to overlap and verify the independent currency anchor below.
-                    const auto overlap = make_rect<cv::Rect>(entry.rect) & make_rect<cv::Rect>(item.rect);
-                    return entry.text == item.text &&
-                           overlap.area() * 100 >= std::max(item.rect.area(), entry.rect.area()) * 60;
-                };
-                if (!labels || std::ranges::count_if(*labels, same_item) != 1) {
-                    LogWarn << __FUNCTION__ << "Shop offer changed before purchase";
-                    return false;
-                }
-                purchase_rect = std::ranges::find_if(*labels, same_item)->rect;
-                Matcher currency(current);
-                currency.set_task_info("RoguelikeTraderShopping");
-                currency.set_roi(purchase_rect.move({ -20, 130, 200, 80 }));
-                const auto match = currency.analyze();
-                if (!match || std::abs(offer.label.currency_icon.x - match->rect.x) > 12 ||
-                    std::abs(offer.label.currency_icon.y - match->rect.y) > 12) {
-                    return false;
-                }
-                const auto price = sidecar_number(current, match->rect.move({ match->rect.width, -5, 47, 39 }));
-                const int available = sidecar_state(current).get("hud", "ingots", -1);
-                if (!price || price != candidates[*choice].cost || (*price > 0 && *price > available)) {
-                    LogWarn << __FUNCTION__ << "Shop price or wallet changed before purchase";
-                    return false;
-                }
+        const auto decision = m_config->sidecar.decide_macro("shop", candidates, 0, std::move(state));
+        if (!decision.candidate) {
+            return true;
+        }
+        const auto selected = *decision.candidate;
+        if (!m_config->sidecar.macro_active() || (theme != RoguelikeTheme::JieGarden && selected == 0)) {
+            buy(offers[selected].goods, offers[selected].label.item.rect);
+            return true;
+        }
+
+        const auto current = ctrler()->get_image();
+        if (current.empty()) {
+            return false;
+        }
+        OCRer names(current);
+        names.set_task_info("RoguelikeTraderShoppingOcr");
+        const auto labels = names.analyze();
+        if (!labels) {
+            return false;
+        }
+        const int available = theme == RoguelikeTheme::JieGarden ? sidecar_state(current).get("hud", "ingots", -1)
+                                                                 : read_wallet(current).value_or(-1);
+
+        struct ObservedOffer
+        {
+            Rect rect;
+            bool payable;
+        };
+
+        const auto observe_offer = [&](size_t index) -> std::optional<ObservedOffer> {
+            const auto& label = offers[index].label;
+            const auto& item = label.item;
+            const auto same_item = [&](const auto& entry) {
+                // OCR boxes can expand while the shop animates. Also check the currency anchor.
+                const auto overlap = make_rect<cv::Rect>(entry.rect) & make_rect<cv::Rect>(item.rect);
+                return entry.text == item.text &&
+                       overlap.area() * 100 >= std::max(item.rect.area(), entry.rect.area()) * 60;
+            };
+            if (std::ranges::count_if(*labels, same_item) != 1) {
+                LogWarn << __FUNCTION__ << "Shop offer changed before purchase";
+                return std::nullopt;
             }
-            buy(offer.goods, purchase_rect);
+            const auto rect = std::ranges::find_if(*labels, same_item)->rect;
+            Matcher currency(current);
+            currency.set_task_info("RoguelikeTraderShopping");
+            currency.set_roi(rect.move({ -20, 130, 200, 80 }));
+            const auto match = currency.analyze();
+            if (!match || std::abs(label.currency_icon.x - match->rect.x) > 12 ||
+                std::abs(label.currency_icon.y - match->rect.y) > 12) {
+                return std::nullopt;
+            }
+            const auto price = sidecar_number(current, match->rect.move({ match->rect.width, -5, 47, 39 }));
+            if (!price || *price < 0 || price != candidates[index].cost || (*price > 0 && *price > available)) {
+                LogWarn << __FUNCTION__ << "Shop price or wallet changed before purchase";
+                return ObservedOffer { rect, false };
+            }
+            return ObservedOffer { rect, true };
+        };
+        const auto proposed = observe_offer(selected);
+        if (!proposed) {
+            return false; // The original page could not be identified.
+        }
+        if (!decision.expired()) {
+            if (!proposed->payable) {
+                return false;
+            }
+            buy(offers[selected].goods, proposed->rect);
+        }
+        else if (const auto native = observe_offer(0); native && native->payable) {
+            buy(offers[0].goods, native->rect);
         }
     }
     /*
