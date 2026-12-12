@@ -672,8 +672,11 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     bool reverse_on_miss)
 {
     LogTraceFunction;
-    // 最大滑动次数
-    int SwipeTimes = Task.get("RoguelikeRecruitSwipeMaxTime")->max_times;
+    const int scan_limit = Task.get("RoguelikeRecruitSwipeMaxTime")->max_times;
+    // The forward scan can reveal two four-card columns per swipe. Returning can move only
+    // one column at a time. Budget one observation per scanned column plus the starting view.
+    const int max_views =
+        scanned_cards ? std::max(scan_limit, static_cast<int>((scanned_cards->size() + 3) / 4) + 1) : scan_limit;
     std::unordered_set<std::string> pre_oper_names;
     bool has_been_same = false;
     int i = 0;
@@ -694,7 +697,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         return recruit_appointed_char(native.name, is_rtl, native.hope_cost, scanned_cards, nullptr, true);
     };
 
-    for (; i != SwipeTimes; ++i) {
+    for (; i != max_views; ++i) {
         if (need_exit()) {
             return false;
         }
@@ -784,6 +787,9 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         // 没识别到目标干员，可能不在这一页，继续划动
         if (expired()) {
             return resume_native();
+        }
+        if (scanned_cards && i + 1 == max_views) {
+            break;
         }
         if (is_rtl) {
             slowly_swipe(true);
