@@ -338,23 +338,33 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         const auto choice = m_config->sidecar.decide_macro("shop", candidates, 0, std::move(state));
         if (choice) {
             const auto& offer = offers[*choice];
+            auto purchase_rect = offer.label.item.rect;
             if (m_config->sidecar.macro_active() && theme == RoguelikeTheme::JieGarden) {
                 const auto current = ctrler()->get_image();
                 OCRer names(current);
                 names.set_task_info("RoguelikeTraderShoppingOcr");
                 const auto labels = names.analyze();
                 const auto& item = offer.label.item;
-                if (!labels || std::ranges::none_of(*labels, [&](const auto& entry) {
-                        return entry.text == item.text && entry.rect == item.rect;
-                    })) {
+                // The shop animates text by a few pixels. Bound both corners so a different slot cannot qualify.
+                auto same_location = [](const Rect& original, const Rect& fresh) {
+                    constexpr int margin = 12;
+                    return std::abs(original.x - fresh.x) <= margin && std::abs(original.y - fresh.y) <= margin &&
+                           std::abs(original.x + original.width - fresh.x - fresh.width) <= margin &&
+                           std::abs(original.y + original.height - fresh.y - fresh.height) <= margin;
+                };
+                const auto same_item = [&](const auto& entry) {
+                    return entry.text == item.text && same_location(item.rect, entry.rect);
+                };
+                if (!labels || std::ranges::count_if(*labels, same_item) != 1) {
                     LogWarn << __FUNCTION__ << "Shop offer changed before purchase";
                     return false;
                 }
+                purchase_rect = std::ranges::find_if(*labels, same_item)->rect;
                 Matcher currency(current);
                 currency.set_task_info("RoguelikeTraderShopping");
-                currency.set_roi(item.rect.move({ -20, 130, 200, 80 }));
+                currency.set_roi(purchase_rect.move({ -20, 130, 200, 80 }));
                 const auto match = currency.analyze();
-                if (!match || match->rect != offer.label.currency_icon) {
+                if (!match || !same_location(offer.label.currency_icon, match->rect)) {
                     return false;
                 }
                 const auto price = sidecar_number(current, match->rect.move({ match->rect.width, -5, 47, 39 }));
@@ -364,7 +374,7 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
                     return false;
                 }
             }
-            buy(offer.goods, offer.label.item.rect);
+            buy(offer.goods, purchase_rect);
         }
     }
     /*

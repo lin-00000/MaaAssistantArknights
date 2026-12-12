@@ -610,6 +610,7 @@
     "JieGarden@Roguelike@EncounterResultClose": {
         "baseTask": "JieGarden@Roguelike@CloseEvent",
         "template": "JieGarden@Roguelike@CloseEvent.png",
+        "action": "ClickSelf",
         "next": ["JieGarden@Roguelike@EncounterContinuationMap"],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
