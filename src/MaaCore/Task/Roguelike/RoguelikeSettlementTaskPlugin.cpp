@@ -85,9 +85,33 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
         save_img(ctrler()->get_image(), utils::path("achievement") / utils::path("roguelike"), "Page1");
     }
 
-    const auto& rect = Task.get("Roguelike@ClickToStartPoint")->specific_rect;
-    ctrler()->click(rect);
-    sleep(task->pre_delay);
+    const bool jie_garden = m_config->get_theme() == RoguelikeTheme::JieGarden;
+    const auto is_statistics = [this](const cv::Mat& frame) {
+        if (frame.empty()) {
+            return false;
+        }
+        // Overview and statistics share the title. The level-up screen has the tick 28 pixels higher.
+        Matcher tick(frame);
+        tick.set_task_info("JieGarden@RoguelikeSettlementConfirm");
+        const auto hit = tick.analyze();
+        if (!hit || hit->rect.y < 610) {
+            return false;
+        }
+        Matcher title(frame);
+        title.set_task_info(m_game_pass ? "JieGarden@Roguelike@GamePass" : "JieGarden@Roguelike@MissionFailedFlag2");
+        return title.analyze().has_value();
+    };
+
+    // The defeat transition may have advanced to statistics before this plugin starts.
+    // Only suppress navigation. The final frame still needs independent verification.
+    if (jie_garden && !m_game_pass && is_statistics(ctrler()->get_image())) {
+        LogInfo << __FUNCTION__ << "Statistics already visible, skipping advance";
+    }
+    else {
+        const auto& rect = Task.get("Roguelike@ClickToStartPoint")->specific_rect;
+        ctrler()->click(rect);
+        sleep(task->pre_delay);
+    }
 
     if (!wait_for_whole_page()) {
         Log.error(__FUNCTION__, "wait for whole page failed");
@@ -98,19 +122,12 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
     sleep(task->post_delay);
     auto image = ctrler()->get_image();
 
-    if (m_config->get_theme() == RoguelikeTheme::JieGarden) {
-        // The next level-up page shares the tick icon 28 pixels higher. Authenticate
-        // the final OCR frame itself, including the statistics page title.
+    if (jie_garden) {
         if (image.empty()) {
             sync_settlement("statistics_empty", json::object {});
             return true;
         }
-        Matcher tick(image);
-        tick.set_task_info("JieGarden@RoguelikeSettlementConfirm");
-        Matcher title(image);
-        title.set_task_info(m_game_pass ? "JieGarden@Roguelike@GamePass" : "JieGarden@Roguelike@MissionFailedFlag2");
-        const auto hit = tick.analyze();
-        if (!hit || hit->rect.y < 610 || !title.analyze()) {
+        if (!is_statistics(image)) {
             LogWarn << __FUNCTION__ << "Unverified settlement page";
             sync_settlement("statistics_page_mismatch", json::object {});
             return true;
