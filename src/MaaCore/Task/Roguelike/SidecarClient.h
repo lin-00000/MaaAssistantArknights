@@ -2,12 +2,14 @@
 
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
 
 #include <meojson/json.hpp>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace asst
@@ -30,6 +32,19 @@ public:
         std::optional<size_t> candidate;
         std::chrono::steady_clock::time_point apply_by = std::chrono::steady_clock::time_point::max();
 
+        std::function<void(json::value)> report;
+        std::string decision_reason;
+        void execution(
+            std::optional<size_t> actual,
+            std::optional<bool> sent,
+            std::optional<bool> confirmed,
+            std::string reason) const;
+        void successor(
+            std::string page,
+            std::optional<bool> continued,
+            std::optional<bool> confirmed,
+            std::string reason) const;
+
         bool expired() const { return std::chrono::steady_clock::now() >= apply_by; }
     };
 
@@ -46,8 +61,12 @@ public:
     void cancel_battle_plan();
 
     void reset_run();
-    void ensure_run_started();
+    void configure(json::value start);
+    void ensure_run_started(bool observed_start = false);
+    void sync_observation(json::value state);
     void sync_run(json::value state, bool game_pass);
+    void observe_task(std::string_view task, bool recognized);
+    void follow_click(const MacroDecision& decision, std::string scene, std::optional<size_t> actual, bool sent);
     MacroDecision decide_macro(
         std::string scene,
         std::vector<Candidate> candidates,
@@ -59,6 +78,12 @@ public:
 
 private:
     struct Worker;
+    MacroDecision m_pending;
+    std::string m_pending_scene;
+    bool m_confirm_prompt = false;
+    bool m_abandoned = false;
+    bool m_failed_battle = false;
+    void end_observation(std::string reason);
     std::unique_ptr<Worker> m_worker;
 };
 }

@@ -227,6 +227,8 @@ static bool bosky_map_visible(const cv::Mat& image)
 
 void asst::RoguelikeStageEncounterTaskPlugin::reset_in_run_variables()
 {
+    m_branch_decision = {};
+    m_option_sent = false;
     m_direct_candle = false;
     m_waiting_for_node = false;
     m_continuation_task.clear();
@@ -263,6 +265,8 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
         size_t native,
         bool used_fallback)
 {
+    SidecarClient::MacroDecision choice;
+    m_option_sent = false;
     const auto layout = option_layout(m_option_list);
     const auto& handler = event.continuation_handler;
     const auto version = Task.get("JieGarden@Roguelike@EncounterResourcesV1");
@@ -288,7 +292,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
             const auto& option = m_option_list[i];
             candidates.push_back({ i + 1, option.text, false, std::nullopt, option.enabled });
         }
-        auto choice = m_config->sidecar.decide_macro(
+        choice = m_config->sidecar.decide_macro(
             "encounter",
             std::move(candidates),
             native,
@@ -302,10 +306,18 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
                 m_pending_override = marker;
                 const auto result = click_guarded_option(event, slot - 1, layout, choice.apply_by);
                 if (result == GuardedClick::Unconfirmed) {
+                    choice.execution(
+                        m_option_sent ? std::optional(slot) : std::nullopt,
+                        m_option_sent,
+                        std::nullopt,
+                        "page_changed_or_selection_unconfirmed");
+                    m_branch_decision = choice;
                     hold_continuation("page_changed_or_selection_unconfirmed");
                     return std::nullopt;
                 }
                 if (result == GuardedClick::Confirmed) {
+                    choice.execution(slot, true, true, "secondary_page_verified");
+                    m_branch_decision = choice;
                     return SelectedOption { slot - 1, false, handler };
                 }
                 // The proposal expired before any input was issued. Release only our own
@@ -320,6 +332,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
         }
         // A slow or rejected proposal must not send the native click to a different page.
         if (!verified_option_y(event, native - 1, layout)) {
+            choice.execution(std::nullopt, false, std::nullopt, "page_changed_before_native");
             hold_continuation("page_changed_before_native");
             return std::nullopt;
         }
@@ -334,8 +347,14 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
         return SelectedOption { slot - 1, used_fallback, handler };
     }
     if (!select_analyzed_option(native - 1)) {
+        choice.execution(
+            m_option_sent ? std::optional(native) : std::nullopt,
+            m_option_sent,
+            std::nullopt,
+            "native_input_unconfirmed");
         return std::nullopt;
     }
+    choice.execution(native, true, true, "native_prompt_closed");
     return SelectedOption { native - 1, used_fallback, {} };
 }
 
@@ -435,6 +454,7 @@ asst::RoguelikeStageEncounterTaskPlugin::GuardedClick asst::RoguelikeStageEncoun
     if (need_exit() || !ctrler()->click(rect)) {
         return GuardedClick::Unconfirmed;
     }
+    m_option_sent = true;
     bool confirmed = false;
     for (int i = 0; i < 20 && sleep(250); ++i) {
         const auto fresh = ctrler()->get_image();
@@ -488,6 +508,12 @@ bool asst::RoguelikeStageEncounterTaskPlugin::route_continuation(const std::stri
 
 void asst::RoguelikeStageEncounterTaskPlugin::hold_continuation(std::string_view reason)
 {
+    m_branch_decision.successor(
+        m_continuation_task.empty() ? "unknown" : m_continuation_task,
+        false,
+        std::nullopt,
+        std::string(reason));
+    m_branch_decision = {};
     LogWarn << __FUNCTION__ << "Encounter continuation stopped" << reason;
     const auto frame = ctrler()->get_image();
     if (!frame.empty()) {
@@ -512,6 +538,8 @@ void asst::RoguelikeStageEncounterTaskPlugin::finish_map_transition()
         LogWarn << __FUNCTION__ << "Unable to clear completed continuation marker" << error.message();
     }
     m_pending_override.clear();
+    m_branch_decision.successor(m_continuation_task, true, true, "node_entered");
+    m_branch_decision = {};
     auto info = basic_info_with_what("RoguelikeEncounterSuccessor");
     info["details"] = json::object { { "task", m_continuation_task } };
     m_continuation_task.clear();

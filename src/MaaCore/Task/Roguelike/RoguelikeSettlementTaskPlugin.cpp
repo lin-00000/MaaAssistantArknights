@@ -1,5 +1,8 @@
 #include "RoguelikeSettlementTaskPlugin.h"
 
+#include <charconv>
+#include <string_view>
+
 #include "Config/GeneralConfig.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
@@ -34,19 +37,43 @@ bool asst::RoguelikeSettlementTaskPlugin::verify(AsstMsg msg, const json::value&
 bool asst::RoguelikeSettlementTaskPlugin::_run()
 {
     LogTraceFunction;
-    const auto sync_settlement = [&](int floor) {
-        if (m_config->sidecar.enabled()) {
-            auto state = sidecar_inventory();
-            if (floor > 0 || m_config->status().floor > 0) {
-                state["floor"] = floor > 0 ? floor : m_config->status().floor;
-            }
-            m_config->sidecar.sync_run(std::move(state), m_game_pass);
-            m_config->sidecar.reset_run();
+    const auto sync_settlement = [&](std::string reason, const json::value& details) {
+        if (!m_config->sidecar.enabled()) {
+            return;
         }
+        auto state = sidecar_inventory();
+        const auto text = details.get("exp", std::string());
+        json::value result = json::object { { "exp_raw", text.empty() ? json::value() : json::value(text) },
+                                            { "exp", json::value() },
+                                            { "reason", std::move(reason) } };
+        std::string_view amount = text;
+        if (amount.starts_with('+')) {
+            amount.remove_prefix(1);
+        }
+        if (!amount.empty()) {
+            int value = 0;
+            const auto end = amount.data() + amount.size();
+            const auto parsed = std::from_chars(amount.data(), end, value);
+            if (parsed.ec == std::errc() && parsed.ptr == end && value >= 0 && amount.front() != '-') {
+                result["exp"] = value;
+            }
+        }
+        for (const auto* field : { "floor", "score", "difficulty" }) {
+            const int value = details.get(field, -1);
+            if (value >= 0) {
+                result[field] = value;
+            }
+        }
+        if (const int floor = details.get("floor", -1); floor > 0) {
+            state["floor"] = floor;
+        }
+        state["settlement"] = std::move(result);
+        m_config->sidecar.sync_run(std::move(state), m_game_pass);
+        m_config->sidecar.reset_run();
     };
     const auto mode = m_config->get_mode();
     if (mode != RoguelikeMode::Exp && mode != RoguelikeMode::BlackFlowBabyAnimal) {
-        sync_settlement(-1);
+        sync_settlement("mode_without_statistics", json::object {});
         return true;
     }
     const auto& task = Task.get("RoguelikeSettlementConfirm");
@@ -65,18 +92,36 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
     if (!wait_for_whole_page()) {
         Log.error(__FUNCTION__, "wait for whole page failed");
         save_img(ctrler()->get_image(), utils::path("debug") / utils::path("roguelike"), "Page2_Error");
-        sync_settlement(-1);
+        sync_settlement("statistics_timeout", json::object {});
         return true;
     }
     sleep(task->post_delay);
     auto image = ctrler()->get_image();
 
+    if (m_config->get_theme() == RoguelikeTheme::JieGarden) {
+        // The next level-up page shares the tick icon 28 pixels higher. Authenticate
+        // the final OCR frame itself, including the statistics page title.
+        if (image.empty()) {
+            sync_settlement("statistics_empty", json::object {});
+            return true;
+        }
+        Matcher tick(image);
+        tick.set_task_info("JieGarden@RoguelikeSettlementConfirm");
+        Matcher title(image);
+        title.set_task_info(m_game_pass ? "JieGarden@Roguelike@GamePass" : "JieGarden@Roguelike@MissionFailedFlag2");
+        const auto hit = tick.analyze();
+        if (!hit || hit->rect.y < 610 || !title.analyze()) {
+            LogWarn << __FUNCTION__ << "Unverified settlement page";
+            sync_settlement("statistics_page_mismatch", json::object {});
+            return true;
+        }
+    }
     if (m_game_pass) {
         save_img(image, utils::path("achievement") / utils::path("roguelike"), "Page2");
     }
     get_settlement_info(json_msg, image);
     if (m_config->sidecar.enabled()) {
-        sync_settlement(json_msg.get("details", "floor", -1));
+        sync_settlement("statistics_observed", json_msg.at("details"));
     }
     callback(AsstMsg::SubTaskExtraInfo, json_msg);
     return true;

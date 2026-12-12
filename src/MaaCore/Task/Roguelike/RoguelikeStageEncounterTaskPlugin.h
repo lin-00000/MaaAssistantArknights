@@ -97,6 +97,8 @@ private:
     void finish_map_transition();
     mutable std::string m_continuation_task;
     std::filesystem::path m_pending_override;
+    SidecarClient::MacroDecision m_branch_decision;
+    bool m_option_sent = false;
     bool m_waiting_for_node = false;
 
     bool select_analyzed_option(size_t index);

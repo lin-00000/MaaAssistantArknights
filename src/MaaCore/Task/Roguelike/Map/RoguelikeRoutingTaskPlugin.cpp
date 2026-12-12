@@ -536,9 +536,11 @@ std::optional<size_t> asst::RoguelikeRoutingTaskPlugin::select_next_node(int res
                           : m_selected_x + (m_map.get_node_column(index) == m_selected_column ? 0 : m_column_offset);
         return Rect { x, m_map.get_node_y(index), m_node_width, m_node_height };
     };
+    SidecarClient::MacroDecision decision;
     const auto select = [&](size_t index) {
         const auto rect = node_rect(index);
-        ctrler()->click(Point(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        const auto sent = ctrler()->click(Point(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        m_config->sidecar.follow_click(decision, "route_fork", index, sent);
         return index;
     };
     if (m_config->sidecar.enabled()) {
@@ -548,7 +550,7 @@ std::optional<size_t> asst::RoguelikeRoutingTaskPlugin::select_next_node(int res
                 candidates.push_back({ node, type2name(m_map.get_node_type(node)) });
             }
         }
-        const auto decision = m_config->sidecar.decide_macro(
+        decision = m_config->sidecar.decide_macro(
             "route_fork",
             std::move(candidates),
             fallback,
@@ -564,6 +566,7 @@ std::optional<size_t> asst::RoguelikeRoutingTaskPlugin::select_next_node(int res
                 return result && RoguelikeMapInfo.templ2type(theme, result->templ_name) == m_map.get_node_type(index);
             };
             if (image.empty() || !matches(next)) {
+                decision.execution(std::nullopt, false, std::nullopt, "page_changed");
                 LogWarn << __FUNCTION__ << "Route node changed before selection" << next;
                 m_task_ptr->set_enable(false);
                 return std::nullopt;
@@ -572,6 +575,7 @@ std::optional<size_t> asst::RoguelikeRoutingTaskPlugin::select_next_node(int res
                 return select(next);
             }
             if (!matches(fallback)) {
+                decision.execution(std::nullopt, false, std::nullopt, "native_page_changed");
                 LogWarn << __FUNCTION__ << "Native route node changed before fallback" << fallback;
                 m_task_ptr->set_enable(false);
                 return std::nullopt;

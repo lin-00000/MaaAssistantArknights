@@ -69,6 +69,8 @@ private:
     bool stop_changed_recruit();
     // 选择干员
     void select_oper(const battle::roguelike::Recruitment& oper);
+    std::string m_clicked_name;
+    bool m_click_sent = false;
     // 保留月度干员晋升希望时，是否允许本次招募
     bool is_zero_hope_recruit(const std::string& name) const;
     // 找出给定的 Offset 组所有满足条件的干员

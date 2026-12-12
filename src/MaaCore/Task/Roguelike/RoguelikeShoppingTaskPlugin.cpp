@@ -199,7 +199,10 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         // 这里仅点一下收藏品，原本的 ProcessTask 还会再点一下，但它是由 rect_move
         // 的，保证不会点出去 即 ProcessTask 多点的那一下会点到不影响的地方 然后继续走 next 里确认
         // or 取消等等的逻辑
-        ctrler()->click(rect);
+        const bool sent = ctrler()->click(rect);
+        if (!sent) {
+            return false;
+        }
         Log.info("Ready to buy", goods.name);
         if (strategy_shopping && m_blackflow_session) {
             m_pending_purchase = goods.name;
@@ -217,6 +220,7 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         if (goods.no_longer_buy) {
             m_config->status().trader_no_longer_buy = true;
         }
+        return true;
     };
 
     struct Offer
@@ -337,22 +341,29 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         }
         const auto decision = m_config->sidecar.decide_macro("shop", candidates, 0, std::move(state));
         if (!decision.candidate) {
+            decision.execution(std::nullopt, false, std::nullopt, "no_eligible_offer");
             return true;
         }
+        const auto purchase = [&](size_t index, const Rect& rect) {
+            const auto sent = buy(offers[index].goods, rect);
+            m_config->sidecar.follow_click(decision, "shop", index, sent);
+        };
         const auto selected = *decision.candidate;
         if (!m_config->sidecar.macro_active() || (theme != RoguelikeTheme::JieGarden && selected == 0)) {
-            buy(offers[selected].goods, offers[selected].label.item.rect);
+            purchase(selected, offers[selected].label.item.rect);
             return true;
         }
 
         const auto current = ctrler()->get_image();
         if (current.empty()) {
+            decision.execution(std::nullopt, false, std::nullopt, "empty_frame");
             return false;
         }
         OCRer names(current);
         names.set_task_info("RoguelikeTraderShoppingOcr");
         const auto labels = names.analyze();
         if (!labels) {
+            decision.execution(std::nullopt, false, std::nullopt, "labels_unreadable");
             return false;
         }
         const int available = theme == RoguelikeTheme::JieGarden ? sidecar_state(current).get("hud", "ingots", -1)
@@ -395,16 +406,21 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         };
         const auto proposed = observe_offer(selected);
         if (!proposed) {
+            decision.execution(std::nullopt, false, std::nullopt, "page_changed");
             return false; // The original page could not be identified.
         }
         if (!decision.expired()) {
             if (!proposed->payable) {
+                decision.execution(std::nullopt, false, std::nullopt, "price_or_wallet_changed");
                 return false;
             }
-            buy(offers[selected].goods, proposed->rect);
+            purchase(selected, proposed->rect);
         }
         else if (const auto native = observe_offer(0); native && native->payable) {
-            buy(offers[0].goods, native->rect);
+            purchase(0, native->rect);
+        }
+        else {
+            decision.execution(std::nullopt, false, std::nullopt, "expired_no_safe_native");
         }
     }
     /*

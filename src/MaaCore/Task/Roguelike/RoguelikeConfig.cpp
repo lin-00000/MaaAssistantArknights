@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 
 #include "Config/TaskData.h"
 #include "Utils/Logger.hpp"
@@ -201,6 +202,29 @@ bool asst::RoguelikeConfig::verify_and_load_params(const json::value& params)
         }
     }
 
+    if (sidecar.enabled() && m_theme == RoguelikeTheme::JieGarden) {
+        const auto goal = mode == RoguelikeMode::Exp           ? "刷经验"
+                          : mode == RoguelikeMode::Investment  ? "刷源石锭"
+                          : mode == RoguelikeMode::Collectible ? "刷开局"
+                          : mode == RoguelikeMode::Squad       ? "月度小队"
+                          : mode == RoguelikeMode::Exploration ? "深入调查"
+                                                               : "寻找常乐节点";
+        json::value config =
+            json::object { { "theme", m_theme },
+                           { "mode", static_cast<int>(mode) },
+                           { "difficulty", m_difficulty },
+                           { "investment_enabled", params.get("investment_enabled", true) },
+                           { "investment_with_more_score", params.get("investment_with_more_score", false) },
+                           { "investments_count", params.get("investments_count", INT_MAX) },
+                           { "stop_when_investment_full", params.get("stop_when_investment_full", false) },
+                           { "group", sidecar.macro_active() ? "active" : "shadow" },
+                           { "strategy_version", "macro-v3" },
+                           { "resource_version", MAA_VERSION } };
+        sidecar.configure(json::object { { "run_config", std::move(config) }, { "goal", goal } });
+    }
+    else if (sidecar.enabled()) {
+        sidecar.configure(json::object {});
+    }
     return true;
 }
 
@@ -254,15 +278,13 @@ std::optional<asst::MonthlySquadTask>
 
 void asst::RoguelikeConfig::clear()
 {
+    m_squad.clear();
     if (sidecar.enabled()) {
         sidecar.reset_run();
-        sidecar.ensure_run_started();
+        sidecar.ensure_run_started(true);
     }
     m_status = RoguelikeStatus();
     m_status.opers.reserve(m_status.formation_upper_limit);
-
-    // ------------------ 通用参数 ------------------
-    m_squad = std::string();
 }
 
 std::vector<asst::RoguelikeStartOper> asst::RoguelikeConfig::parse_start_opers(const json::value& params)

@@ -1,5 +1,7 @@
 #include "RoguelikeInvestTaskPlugin.h"
 
+#include <chrono>
+
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
 #include "Task/ProcessTask.h"
@@ -56,7 +58,9 @@ bool asst::RoguelikeInvestTaskPlugin::invest_jiegarden()
 {
     LogTraceFunction;
 
+    const auto started = std::chrono::steady_clock::now();
     std::optional<int> deposit;
+    std::optional<int> initial;
     int count = 0;
     bool outstanding = false;
     int observations_without_progress = 0;
@@ -113,6 +117,9 @@ bool asst::RoguelikeInvestTaskPlugin::invest_jiegarden()
         if (!valid_balance(balance)) {
             continue;
         }
+        if (!initial) {
+            initial = balance;
+        }
         if (deposit && *balance > *deposit) {
             ++count;
             outstanding = false;
@@ -151,6 +158,16 @@ bool asst::RoguelikeInvestTaskPlugin::invest_jiegarden()
         save_img(utils::path("debug") / utils::path("roguelike") / utils::path("invest_system"));
     }
 
+    if (m_config->sidecar.enabled()) {
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        json::value investment =
+            json::object { { "outcome", outstanding ? "input_unconfirmed" : reason },
+                           { "before", initial ? json::value(*initial) : json::value() },
+                           { "after", deposit ? json::value(*deposit) : json::value() },
+                           { "count", count },
+                           { "elapsed_ms", std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() } };
+        m_config->sidecar.sync_observation(json::object { { "investment", std::move(investment) } });
+    }
     return finish_round(count, deposit, reason, outstanding);
 }
 

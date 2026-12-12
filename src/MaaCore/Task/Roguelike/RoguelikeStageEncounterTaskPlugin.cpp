@@ -766,6 +766,7 @@ bool asst::RoguelikeStageEncounterTaskPlugin::select_analyzed_option(size_t inde
                 return false;
             }
             option_clicked = true;
+            m_option_sent = true;
             next_click = Clock::now() + ClickRetryDelay;
         }
         if (!sleep(ObservationDelay)) {

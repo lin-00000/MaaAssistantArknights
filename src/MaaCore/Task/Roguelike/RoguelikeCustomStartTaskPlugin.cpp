@@ -164,8 +164,9 @@ bool asst::RoguelikeCustomStartTaskPlugin::hijack_squad()
             continue;
         }
         const auto& rect = analyzer.get_result().front().rect;
-        ctrler()->click(rect);
-
+        if (!ctrler()->click(rect)) {
+            return false;
+        }
         m_config->set_squad(std::move(squad));
         return true;
     }

@@ -1,5 +1,105 @@
 #include "SidecarClient.h"
 
+namespace asst
+{
+void SidecarClient::MacroDecision::execution(
+    std::optional<size_t> actual,
+    std::optional<bool> sent,
+    std::optional<bool> confirmed,
+    std::string reason) const
+{
+    if (report) {
+        report(
+            json::object { { "phase", "execution" },
+                           { "actual_id", actual ? json::value(std::to_string(*actual)) : json::value() },
+                           { "click_sent", sent ? json::value(*sent) : json::value() },
+                           { "confirmed", confirmed ? json::value(*confirmed) : json::value() },
+                           { "reason", std::move(reason) },
+                           { "decision_reason", decision_reason } });
+    }
+}
+
+void SidecarClient::MacroDecision::successor(
+    std::string page,
+    std::optional<bool> continued,
+    std::optional<bool> confirmed,
+    std::string reason) const
+{
+    if (report) {
+        report(
+            json::object { { "phase", "successor" },
+                           { "page", std::move(page) },
+                           { "continued", continued ? json::value(*continued) : json::value() },
+                           { "confirmed", confirmed ? json::value(*confirmed) : json::value() },
+                           { "recovered", json::value() },
+                           { "reason", std::move(reason) } });
+    }
+}
+
+void SidecarClient::end_observation(std::string reason)
+{
+    if (m_pending.report) {
+        m_pending.successor("unknown", std::nullopt, std::nullopt, std::move(reason));
+        m_pending = {};
+        m_pending_scene.clear();
+        m_confirm_prompt = false;
+    }
+}
+
+void SidecarClient::follow_click(
+    const MacroDecision& decision,
+    std::string scene,
+    std::optional<size_t> actual,
+    bool sent)
+{
+    if (!decision.report) {
+        return;
+    }
+    end_observation("next_selection_without_confirmation");
+    decision.execution(actual, sent, std::nullopt, sent ? "controller_accepted" : "input_failed");
+    if (sent) {
+        m_pending = decision;
+        m_pending_scene = std::move(scene);
+    }
+}
+
+void SidecarClient::observe_task(std::string_view task, bool recognized)
+{
+    if (!enabled() || !recognized) {
+        return;
+    }
+    if (task == "AbandonConfirm") {
+        m_abandoned = true;
+    }
+    if (task == "MissionFailedFlag") {
+        m_failed_battle = true;
+    }
+    if (!m_pending.report) {
+        return;
+    }
+    const bool recruit = m_pending_scene == "recruit";
+    if (recruit && task == "ChooseOperConfirm") {
+        m_confirm_prompt = true;
+        return;
+    }
+    const bool entered = (task.starts_with("Stage") && task.ends_with("Enter")) || task == "NextLevel";
+    const bool recruited = recruit && m_confirm_prompt && task == "RecruitSkip";
+    const bool routed = m_pending_scene == "route_fork" && entered;
+    if (recruited || routed || entered || task == "DropsFlag" || task == "StageTraderLeave" ||
+        task == "AbandonConfirm" || task == "MissionFailedFlag") {
+        const bool progressed = task != "AbandonConfirm" && task != "MissionFailedFlag";
+        m_pending.successor(
+            std::string(task),
+            progressed,
+            (recruited || routed) ? std::optional(true) : std::nullopt,
+            recruited || routed ? "confirmed_transition" : "purchase_or_selection_unverified");
+        m_pending = {};
+        m_pending_scene.clear();
+        m_confirm_prompt = false;
+    }
+}
+}
+
 #ifdef _WIN32
 #include "MaaUtils/SafeWindows.hpp"
 
@@ -182,12 +282,14 @@ struct SidecarClient::Worker
     {
         std::string id;
         size_t sequence = 0;
+        std::optional<std::chrono::steady_clock::time_point> started;
     };
 
     unsigned short port;
     bool active;
     bool battle_active;
     std::atomic_uint64_t battle_generation = 0;
+    json::value start = json::object {};
     std::shared_ptr<Run> current;
     std::mutex mutex;
     std::condition_variable ready;
@@ -340,19 +442,45 @@ std::future<std::optional<json::value>> SidecarClient::request_battle_plan(json:
 void SidecarClient::reset_run()
 {
     if (m_worker) {
+        end_observation("run_reset");
+        if (const auto run = m_worker->current; run && run->started) {
+            const auto elapsed = std::chrono::steady_clock::now() - *run->started;
+            json::value terminal =
+                json::object { { "terminal", m_abandoned ? "abandoned" : "interrupted" },
+                               { "reason", "restart_without_settlement" },
+                               { "elapsed_ms",
+                                 std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() } };
+            sync_observation(json::object { { "settlement", std::move(terminal) } });
+        }
+        m_failed_battle = false;
+        m_abandoned = false;
         cancel_battle_plan();
         m_worker->current.reset();
     }
 }
 
-void SidecarClient::ensure_run_started()
+void SidecarClient::configure(json::value start)
+{
+    if (m_worker) {
+        m_worker->start = std::move(start);
+    }
+}
+
+void SidecarClient::ensure_run_started(bool observed_start)
 {
     if (!m_worker || m_worker->current) {
         return;
     }
     auto run = std::make_shared<Worker::Run>();
-    if (m_worker->submit([port = m_worker->port, run] {
-            auto reply = sidecar_post(port, L"/v1/run/start", sidecar_start_payload());
+    if (observed_start) {
+        run->started = std::chrono::steady_clock::now();
+    }
+    if (m_worker->submit([port = m_worker->port, run, payload = m_worker->start]() mutable {
+            const auto target = sidecar_start_payload();
+            if (target.contains("memory_path")) {
+                payload["memory_path"] = target.at("memory_path");
+            }
+            auto reply = sidecar_post(port, L"/v1/run/start", payload);
             if (reply) {
                 run->id = reply->get("run_id", std::string());
             }
@@ -381,13 +509,35 @@ void SidecarClient::sync_run(json::value state, bool game_pass)
     if (!m_worker) {
         return;
     }
+    end_observation("settlement_without_confirmation");
+    const auto run = m_worker->current;
+    const auto now = std::chrono::steady_clock::now();
+    state["battle_result"] = json::object { { "game_pass", game_pass } };
+    state["settlement"]["terminal"] = game_pass         ? "game_pass"
+                                      : m_abandoned     ? "abandoned"
+                                      : m_failed_battle ? "battle_failed"
+                                                        : "unknown";
+    state["settlement"]["elapsed_ms"] =
+        run && run->started
+            ? json::value(std::chrono::duration_cast<std::chrono::milliseconds>(now - *run->started).count())
+            : json::value();
+    sync_observation(std::move(state));
+    if (run) {
+        run->started.reset();
+    }
+}
+
+void SidecarClient::sync_observation(json::value state)
+{
+    if (!m_worker) {
+        return;
+    }
     ensure_run_started();
     if (!m_worker->current) {
         return;
     }
-    m_worker->submit([port = m_worker->port, run = m_worker->current, state = std::move(state), game_pass]() mutable {
+    m_worker->submit([port = m_worker->port, run = m_worker->current, state = std::move(state)]() mutable {
         if (!run->id.empty()) {
-            state["battle_result"] = json::object { { "game_pass", game_pass } };
             sidecar_sync(port, run->id, ++run->sequence, std::move(state));
         }
     });
@@ -423,10 +573,38 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
     if (!m_worker->current) {
         return { on_failure };
     }
-    auto promise = std::make_shared<std::promise<std::optional<size_t>>>();
+    // Only the FIFO worker reads or writes the binding. A timeout can enqueue facts
+    // while the HTTP call is still in progress without reading a partially assigned ID.
+    auto binding = std::make_shared<std::string>();
+    MacroDecision result { on_failure };
+    result.report = [worker = m_worker.get(), run = m_worker->current, binding](json::value receipt) {
+        worker->submit([worker, run, binding, receipt = std::move(receipt)]() mutable {
+            if (binding->empty() || run->id.empty()) {
+                return;
+            }
+            receipt["request_id"] = *binding;
+            receipt["run_id"] = run->id;
+            if (receipt.get("phase", std::string()) == "execution") {
+                receipt["mode"] = worker->active ? "active" : "shadow";
+            }
+            auto ack = sidecar_post(worker->port, L"/v1/run/receipt", receipt);
+            if (!ack || ack->get("run_id", std::string()) != run->id ||
+                ack->get("request_id", std::string()) != *binding) {
+                LogWarn << "Unacknowledged macro receipt" << run->id << *binding << receipt.get("phase", std::string());
+            }
+        });
+    };
+    const auto observed =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    using Answer = std::pair<std::optional<size_t>, std::string>;
+    auto promise = std::make_shared<std::promise<Answer>>();
     auto future = promise->get_future();
     auto deadline = std::chrono::steady_clock::now() + sidecar_timeout();
     auto job = [port = m_worker->port,
+                active = m_worker->active,
+                binding,
+                observed,
                 run = m_worker->current,
                 scene = std::move(scene),
                 name = std::move(name),
@@ -445,7 +623,7 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
         if (run->id.empty() || std::chrono::steady_clock::now() >= deadline ||
             !sidecar_sync(port, run->id, ++run->sequence, std::move(state)) ||
             std::chrono::steady_clock::now() >= deadline) {
-            promise->set_value(safe_native);
+            promise->set_value({ safe_native, "sync_failed" });
             return;
         }
         json::array rows;
@@ -484,16 +662,19 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
         if (remaining <= 0) {
-            promise->set_value(safe_native);
+            promise->set_value({ safe_native, "expired_before_request" });
             return;
         }
+        *binding = request_id;
+        data["mode"] = active ? "active" : "shadow";
+        data["observed_at_ms"] = observed;
         data["ttl_ms"] = remaining;
         auto reply = sidecar_post(port, L"/v1/macro/decide", data);
         if (!reply || std::chrono::steady_clock::now() >= deadline || reply->get("macro_protocol", 0) != 3 ||
             reply->get("run_id", std::string()) != run->id || reply->get("request_id", std::string()) != request_id ||
             reply->get("page_signature", std::string()) != signature) {
             LogWarn << "Unbound or late sidecar decision" << run->id << request_id << scene;
-            promise->set_value(safe_native);
+            promise->set_value({ safe_native, "unbound_or_late" });
             return;
         }
         const auto action = reply->get("action", std::string());
@@ -512,7 +693,7 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
                  std::ranges::find(approved_ids, it->index) != approved_ids.end())) {
                 LogInfo << "Sidecar decision" << run->id << request_id << scene << "MAA" << fallback << "sidecar" << id
                         << it->name;
-                promise->set_value(it->index);
+                promise->set_value({ it->index, "selected" });
                 return;
             }
             LogWarn << "Rejected sidecar candidate" << run->id << request_id << scene << id;
@@ -523,26 +704,33 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
             reply->get("fallback_reason", std::string()) == "no_affordable_candidates" &&
             std::ranges::none_of(candidates, selectable)) {
             LogInfo << "Sidecar skip" << run->id << request_id << scene;
-            promise->set_value(std::nullopt);
+            promise->set_value({ std::nullopt, "constraints" });
             return;
         }
         else {
             LogWarn << "Rejected sidecar action" << run->id << request_id << scene << action;
         }
-        promise->set_value(safe_native);
+        promise->set_value(
+            { safe_native, action == "USE_NATIVE" && !reply->contains("candidate_id") ? "native" : "rejected" });
     };
-    if (!m_worker->submit(std::move(job)) || !m_worker->active) {
+    if (!m_worker->submit(std::move(job))) {
         return { on_failure };
+    }
+    if (!m_worker->active) {
+        result.decision_reason = "shadow";
+        return result;
     }
     // Release the caller's promise so worker exceptions wake the waiter with a broken promise.
     promise.reset();
     if (future.wait_until(deadline) == std::future_status::ready && std::chrono::steady_clock::now() < deadline) {
         try {
-            const auto selected = future.get();
-            if (selected && *selected != fallback) {
-                return { selected, deadline };
+            auto answer = future.get();
+            result.candidate = answer.first;
+            result.decision_reason = std::move(answer.second);
+            if (result.candidate && *result.candidate != fallback) {
+                result.apply_by = deadline;
             }
-            return { selected };
+            return result;
         }
         catch (const std::future_error& e) {
             LogWarn << "Sidecar decision unavailable" << e.what();
@@ -550,8 +738,11 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
     }
     else {
         LogWarn << "Sidecar decision timed out";
+        result.decision_reason = "timeout";
+        return result;
     }
-    return { on_failure };
+    result.decision_reason = "worker_failed";
+    return result;
 }
 }
 #else
@@ -592,7 +783,15 @@ void SidecarClient::reset_run()
 {
 }
 
-void SidecarClient::ensure_run_started()
+void SidecarClient::configure(json::value)
+{
+}
+
+void SidecarClient::ensure_run_started(bool)
+{
+}
+
+void SidecarClient::sync_observation(json::value)
 {
 }
 

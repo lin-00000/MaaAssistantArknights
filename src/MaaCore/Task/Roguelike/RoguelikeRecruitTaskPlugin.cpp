@@ -600,6 +600,25 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         return false;
     }
 
+    SidecarClient::MacroDecision decision;
+    m_clicked_name.clear();
+    m_click_sent = false;
+    const auto native_slot = static_cast<size_t>(selected_oper - recruit_list.begin());
+    const auto record_recruit = [&](bool ok) {
+        if (decision.report) {
+            if (m_clicked_name.empty()) {
+                decision.execution(std::nullopt, false, std::nullopt, "no_card_clicked");
+            }
+            else {
+                const auto index = decision.candidate && recruit_list[*decision.candidate].name == m_clicked_name
+                                       ? *decision.candidate
+                                       : native_slot;
+                const auto actual = recruit_list[index].name == m_clicked_name ? std::optional(index) : std::nullopt;
+                m_config->sidecar.follow_click(decision, "recruit", actual, m_click_sent);
+            }
+        }
+        return ok;
+    };
     if (m_config->sidecar.enabled()) {
         std::vector<SidecarClient::Candidate> candidates;
         for (size_t index = 0; index < recruit_list.size(); ++index) {
@@ -608,7 +627,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         }
         auto state = sidecar_state(image, true);
         const int original_hope = state.get("hud", "hope", -1);
-        const auto decision = m_config->sidecar.decide_macro(
+        decision = m_config->sidecar.decide_macro(
             "recruit",
             std::move(candidates),
             selected_oper - recruit_list.begin(),
@@ -618,6 +637,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             const auto current = ctrler()->get_image();
             if (!same_recruit_page(image, current) ||
                 sidecar_state(current, true).get("hud", "hope", -1) != original_hope) {
+                decision.execution(std::nullopt, false, std::nullopt, "page_or_hope_changed");
                 return stop_changed_recruit();
             }
             if (!choice) {
@@ -625,12 +645,15 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 give_up.set_task_info("JieGarden@RoguelikeRecruit-GiveUp");
                 const auto button = give_up.analyze();
                 if (!button || need_exit() || !ctrler()->click(button->rect)) {
+                    decision.execution(std::nullopt, false, std::nullopt, "give_up_unavailable");
                     return stop_changed_recruit();
                 }
+                decision.execution(std::nullopt, true, std::nullopt, "give_up_requested");
                 return true;
             }
             if (decision.expired() && (!selected_oper->hope_cost ||
                                        (*selected_oper->hope_cost > 0 && *selected_oper->hope_cost > original_hope))) {
+                decision.execution(std::nullopt, false, std::nullopt, "expired_no_safe_native");
                 return stop_changed_recruit();
             }
             // Resume from the end of the scanned list, checking every view before moving left.
@@ -641,16 +664,18 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             }
             const auto& target = recruit_list[*choice];
             const RecruitOverride proposal { *selected_oper, decision.apply_by };
-            return recruit_appointed_char(
+            return record_recruit(recruit_appointed_char(
                 target.name,
                 true,
                 target.hope_cost,
                 &scanned_cards,
-                target.name == selected_oper->name ? nullptr : &proposal);
+                target.name == selected_oper->name ? nullptr : &proposal));
         }
         if (!choice) {
             // ChooseOper normally continues to the confirm button; explicitly open the native give-up dialog.
-            if (!ProcessTask(*this, { theme + "@RoguelikeRecruit-GiveUp" }).run()) {
+            const bool requested = ProcessTask(*this, { theme + "@RoguelikeRecruit-GiveUp" }).run();
+            decision.execution(std::nullopt, requested, std::nullopt, "give_up_requested");
+            if (!requested) {
                 LogWarn << "Sidecar recruit skip: give-up button unavailable";
             }
             return true;
@@ -682,10 +707,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         }
     }
 
-    return recruit_appointed_char(
+    return record_recruit(recruit_appointed_char(
         char_name,
         is_rtl,
-        m_config->sidecar.macro_active() ? selected_oper->hope_cost : std::nullopt);
+        m_config->sidecar.macro_active() ? selected_oper->hope_cost : std::nullopt));
 }
 
 void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
@@ -966,8 +991,11 @@ void asst::RoguelikeRecruitTaskPlugin::select_oper(const battle::roguelike::Recr
 {
     Log.info(__FUNCTION__, "| Choose oper:", oper.name, "( elite", oper.elite, "level", oper.level, ")");
 
-    ctrler()->click(oper.rect);
-
+    m_clicked_name = oper.name;
+    m_click_sent = ctrler()->click(oper.rect);
+    if (!m_click_sent) {
+        return;
+    }
     m_config->status().opers[oper.name] = { .elite = oper.elite, .level = oper.level };
 }
 

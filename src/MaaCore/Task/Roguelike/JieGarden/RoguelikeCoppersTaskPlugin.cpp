@@ -175,6 +175,7 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
                 !std::ranges::equal(detections, current.get_detections(), [](const auto& first, const auto& second) {
                     return first.name == second.name && first.click_point == second.click_point;
                 })) {
+                choice.execution(std::nullopt, false, std::nullopt, "page_changed");
                 LogWarn << __FUNCTION__ << "Copper page changed before selection";
                 return CopperTaskResult::SKIPPED;
             }
@@ -182,7 +183,8 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
     }
 
     const auto selected = choice.candidate && !choice.expired() ? m_pending_copper.begin() + *choice.candidate : native;
-    ctrler()->click(selected->second);
+    const auto sent = ctrler()->click(selected->second);
+    m_config->sidecar.follow_click(choice, "copper", static_cast<size_t>(selected - m_pending_copper.begin()), sent);
     LogInfo << __FUNCTION__ << "| selecting copper: " << selected->first.name
             << " with priority:" << selected->first.pickup_priority;
 
