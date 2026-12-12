@@ -108,6 +108,40 @@ static bool history_or_candle_page(const cv::Mat& image, const std::string& hand
     return handler == "CandleV1" ? candle_page(image) : history_page(image);
 }
 
+static std::optional<std::string> expanded_option_name(const cv::Mat& image, const Rect& confirm)
+{
+    // The selected option expands to the left; other options retain their original x coordinate.
+    if (image.cols != 1280 || image.rows != 720 || std::abs(confirm.x - 1136) > 4 || confirm.y < 72 ||
+        confirm.width != 114 || confirm.height != 48 || confirm.y + confirm.height > 700) {
+        return std::nullopt;
+    }
+    Matcher header(image);
+    header.set_task_info("JieGarden@RoguelikeEncounterOptionAnalyzer-OptionHeaderBar");
+    header.set_roi({ confirm.x - 474, confirm.y - 69, 49, 54 });
+    const auto emblem = header.analyze();
+    if (!emblem) {
+        return std::nullopt;
+    }
+    OCRer reader(image, { confirm.x - 441, confirm.y - 72, 247, 64 });
+    auto lines = reader.analyze();
+    if (!lines) {
+        return std::nullopt;
+    }
+    const auto& icon = emblem->rect;
+    std::optional<std::string> name;
+    for (const auto& line : *lines) {
+        const auto& glyph = line.rect;
+        if (glyph.x >= icon.x + 35 && glyph.x <= icon.x + 57 && glyph.y >= icon.y - 1 && glyph.y <= icon.y + 20 &&
+            glyph.y + glyph.height <= icon.y + 52 && !line.text.empty()) {
+            if (name) {
+                return std::nullopt;
+            }
+            name = line.text;
+        }
+    }
+    return name;
+}
+
 static bool bosky_map_visible(const cv::Mat& image)
 {
     Matcher candle(image);
@@ -340,7 +374,16 @@ asst::RoguelikeStageEncounterTaskPlugin::GuardedClick asst::RoguelikeStageEncoun
             Matcher confirm(fresh);
             confirm.set_task_info("JieGarden@Roguelike@StageEncounterLeaveConfirm");
             if (auto hit = confirm.analyze()) {
-                if (need_exit() || std::chrono::steady_clock::now() >= apply_by || !ctrler()->click(hit->rect)) {
+                const auto name = jiegarden::expanded_option_name(fresh, hit->rect);
+                if (need_exit() || std::chrono::steady_clock::now() >= apply_by) {
+                    return GuardedClick::Unconfirmed;
+                }
+                // The prompt may appear during the slide. Wait without input until its header is readable.
+                if (!name ||
+                    std::ranges::find(m_option_list, *name, &OptionAnalyzer::Option::text) == m_option_list.end()) {
+                    continue;
+                }
+                if (*name != m_option_list.at(index).text || !ctrler()->click(hit->rect)) {
                     return GuardedClick::Unconfirmed;
                 }
                 confirmed = true;
