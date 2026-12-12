@@ -512,7 +512,8 @@
             "JieGarden@Roguelike@StageEncounterSpecialClose",
             "JieGarden@Roguelike@StageTraderLeave",
             "JieGarden@Roguelike@CloseEvent",
-            "JieGarden@Roguelike@RecruitOther"
+            "JieGarden@Roguelike@RecruitOther",
+            "JieGarden@Roguelike@DropsBoskyCandle"
         ]
     },
     "JieGarden@Roguelike@DropsFlag_mode1": {
@@ -526,8 +527,22 @@
             "JieGarden@Roguelike@StageEncounterSpecialClose",
             "JieGarden@Roguelike@StageTraderLeave",
             "JieGarden@Roguelike@CloseEvent",
-            "JieGarden@Roguelike@RecruitOther"
+            "JieGarden@Roguelike@RecruitOther",
+            "JieGarden@Roguelike@DropsBoskyCandle"
         ]
+    },
+    "JieGarden@Roguelike@DropsBoskyCandle": {
+        "Doc": "After a cold recruit resume, restore the mode-specific strategy only on a verified Bosky Passage map.",
+        "template": "JieGarden@Roguelike@ClickRemainingCandleFlame.png",
+        "roi": [1091, 98, 189, 136],
+        "next": ["JieGarden@Roguelike@DropsBoskyMap"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@DropsBoskyMap": {
+        "template": "Roguelike@TutorialButton.png",
+        "roi": [80, 0, 70, 70],
+        "next": ["JieGarden@Roguelike@StrategyChange"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@EncounterResourcesV1": {
         "algorithm": "JustReturn",
