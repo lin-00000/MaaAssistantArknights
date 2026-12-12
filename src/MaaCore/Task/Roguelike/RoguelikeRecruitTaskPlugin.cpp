@@ -72,8 +72,15 @@ bool asst::RoguelikeRecruitTaskPlugin::settle_recruit_scroll(cv::Mat& image)
     if (image.cols < list.br().x || image.rows < list.br().y || !recruit_page_visible(image)) {
         return false;
     }
-    for (int attempt = 0; attempt < 5 && !need_exit(); ++attempt) {
+    // Fast PC capture can exhaust five samples while a normal swipe is still decelerating.
+    // Bound each settling interval by elapsed time, independently of the decision deadline.
+    using Clock = std::chrono::steady_clock;
+    const auto settle_by = Clock::now() + std::chrono::seconds(3);
+    while (!need_exit() && Clock::now() < settle_by) {
         sleep(120);
+        if (need_exit() || Clock::now() >= settle_by) {
+            return false;
+        }
         auto next = ctrler()->get_image();
         if (need_exit() || next.size() != image.size() || next.type() != image.type() || !recruit_page_visible(next)) {
             return false;
@@ -81,6 +88,9 @@ bool asst::RoguelikeRecruitTaskPlugin::settle_recruit_scroll(cv::Mat& image)
         const auto previous = image(list);
         const auto current = next(list);
         if (cv::norm(previous, current, cv::NORM_L1) <= 2.0 * list.area() * image.channels()) {
+            if (need_exit() || Clock::now() >= settle_by) {
+                return false;
+            }
             image = std::move(next);
             return true;
         }
