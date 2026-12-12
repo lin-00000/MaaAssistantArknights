@@ -52,7 +52,13 @@ bool asst::RoguelikeStageEncounterTaskPlugin::verify(AsstMsg msg, const json::va
     if (task_view.starts_with(roguelike_name)) {
         task_view.remove_prefix(roguelike_name.length());
     }
+    if (m_config->get_theme() == RoguelikeTheme::JieGarden &&
+        task_view.starts_with("Roguelike@EncounterContinuation")) {
+        m_continuation_task = task_view;
+        return true;
+    }
     if (task_view == "Roguelike@StageEncounterJudgeOption") {
+        m_continuation_task.clear();
         return true;
     }
     else {
@@ -64,7 +70,13 @@ bool asst::RoguelikeStageEncounterTaskPlugin::_run()
 {
     LogTraceFunction;
 
+    if (!m_continuation_task.empty()) {
+        return handle_continuation_page();
+    }
     const std::string& theme = m_config->get_theme();
+    if (theme == RoguelikeTheme::JieGarden) {
+        static_cast<ProcessTask*>(m_task_ptr)->remove_override_next("JieGarden@Roguelike@StageEncounterJudgeOption");
+    }
     std::vector<std::string> event_names = RoguelikeStageEncounter.get_event_names(theme);
 
     if (theme == RoguelikeTheme::BlackFlow) {
@@ -87,6 +99,9 @@ bool asst::RoguelikeStageEncounterTaskPlugin::_run()
     name_analyzer.set_required(event_names);
 
     if (!name_analyzer.analyze()) {
+        if (theme == RoguelikeTheme::JieGarden && resume_visible_continuation(image, true)) {
+            return true;
+        }
         Log.error("Unknown Event");
         callback(AsstMsg::SubTaskExtraInfo, basic_info_with_what("EncounterOcrError"));
         return true;
@@ -99,6 +114,10 @@ bool asst::RoguelikeStageEncounterTaskPlugin::_run()
     }
 
     std::string current_event_name = result_vec.front().text;
+    if (theme == RoguelikeTheme::JieGarden && current_event_name == "百氏之乱" &&
+        resume_visible_continuation(image, false)) {
+        return true;
+    }
     m_reported_event_name.clear();
 
     // 处理主事件及其链式 next_event
@@ -212,6 +231,10 @@ std::optional<std::string> asst::RoguelikeStageEncounterTaskPlugin::handle_singl
         if (update_option_list()) {
             if (const auto selected = select_event_option(plan_from_event(event, choose_option), event.name)) {
                 report_selected_option(event, *selected, nullptr);
+                if (!selected->continuation.empty()) {
+                    route_continuation(selected->continuation);
+                    return std::nullopt;
+                }
                 return next_event(event);
             }
         }
@@ -608,21 +631,9 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
         }
         used_fallback = true;
     }
-    if (m_config->sidecar.enabled()) {
-        std::vector<SidecarClient::Candidate> candidates;
-        for (size_t i = 0; i < m_option_list.size(); ++i) {
-            if (m_option_list[i].enabled) {
-                candidates.push_back({ i + 1, m_option_list[i].text });
-            }
-        }
-        choice = m_config->sidecar
-                     .decide_macro(
-                         "encounter",
-                         std::move(candidates),
-                         choice,
-                         sidecar_state(ctrler()->get_image()),
-                         std::string(event_name))
-                     .value_or(choice);
+    if (m_config->get_theme() == RoguelikeTheme::JieGarden && choice != 0) {
+        const auto& events = RoguelikeStageEncounter.get_events(m_config->get_theme(), m_config->get_mode());
+        return select_jiegarden_option(events.at(std::string(event_name)), choice, used_fallback);
     }
     if (choice == 0 || !select_analyzed_option(choice - 1)) {
         return std::nullopt;

@@ -335,9 +335,36 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         if (wallet) {
             state["hud"]["ingots"] = *wallet;
         }
-        const auto choice = m_config->sidecar.decide_macro("shop", std::move(candidates), 0, std::move(state));
+        const auto choice = m_config->sidecar.decide_macro("shop", candidates, 0, std::move(state));
         if (choice) {
-            buy(offers[*choice].goods, offers[*choice].label.item.rect);
+            const auto& offer = offers[*choice];
+            if (m_config->sidecar.macro_active() && theme == RoguelikeTheme::JieGarden) {
+                const auto current = ctrler()->get_image();
+                OCRer names(current);
+                names.set_task_info("RoguelikeTraderShoppingOcr");
+                const auto labels = names.analyze();
+                const auto& item = offer.label.item;
+                if (!labels || std::ranges::none_of(*labels, [&](const auto& entry) {
+                        return entry.text == item.text && entry.rect == item.rect;
+                    })) {
+                    LogWarn << __FUNCTION__ << "Shop offer changed before purchase";
+                    return false;
+                }
+                Matcher currency(current);
+                currency.set_task_info("RoguelikeTraderShopping");
+                currency.set_roi(item.rect.move({ -20, 130, 200, 80 }));
+                const auto match = currency.analyze();
+                if (!match || match->rect != offer.label.currency_icon) {
+                    return false;
+                }
+                const auto price = sidecar_number(current, match->rect.move({ match->rect.width, -5, 47, 39 }));
+                const int available = sidecar_state(current).get("hud", "ingots", -1);
+                if (!price || price != candidates[*choice].cost || (*price > 0 && *price > available)) {
+                    LogWarn << __FUNCTION__ << "Shop price or wallet changed before purchase";
+                    return false;
+                }
+            }
+            buy(offer.goods, offer.label.item.rect);
         }
     }
     /*

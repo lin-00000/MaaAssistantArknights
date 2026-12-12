@@ -530,7 +530,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         }
     }
 
-    return recruit_appointed_char(char_name, is_rtl);
+    return recruit_appointed_char(
+        char_name,
+        is_rtl,
+        m_config->sidecar.macro_active() ? selected_oper->hope_cost : std::nullopt);
 }
 
 void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
@@ -549,7 +552,10 @@ bool asst::RoguelikeRecruitTaskPlugin::lazy_recruit()
     return true;
 }
 
-bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(const std::string& char_name, bool is_rtl)
+bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
+    const std::string& char_name,
+    bool is_rtl,
+    std::optional<int> expected_cost)
 {
     LogTraceFunction;
     // 最大滑动次数
@@ -585,6 +591,14 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(const std::string&
             Log.info(__FUNCTION__, "| Oper list:", oper_names);
 
             if (it != chars.cend()) {
+                if (expected_cost) {
+                    const auto current_cost = sidecar_number(image, it->flag_rect.move({ 39, -4, 36, 24 }));
+                    const int hope = sidecar_state(image, true).get("hud", "hope", -1);
+                    if (current_cost != expected_cost || (*expected_cost > 0 && *expected_cost > hope)) {
+                        LogWarn << __FUNCTION__ << "Recruit cost or hope changed before selection" << char_name;
+                        return false;
+                    }
+                }
                 // !get_run_for_collectible() 即当前没有在烧开水/水已经烧好了
                 // 需要凹直升且，要么已经烧好了水，要么只需要凹直升不需要烧水
                 // 凹直升只对第一位招募的干员生效

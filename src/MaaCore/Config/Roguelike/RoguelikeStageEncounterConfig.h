@@ -57,6 +57,10 @@ public:
         size_t option_num = 0;
         size_t default_choose = 0;
         std::vector<ChoiceRequire> choice_require;
+        // Approved layouts retain each slot, including disabled entries ("-" prefix).
+        std::string continuation_handler;
+        std::string continuation_option;
+        std::vector<std::vector<std::string>> verified_layouts;
         std::string next_event;
         bool continue_single_option = false;
         std::unordered_map<std::string, std::string> option_tasks;

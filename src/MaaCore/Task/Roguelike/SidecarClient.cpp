@@ -275,6 +275,11 @@ SidecarClient::SidecarClient()
 
 SidecarClient::~SidecarClient() = default;
 
+bool SidecarClient::macro_active() const
+{
+    return m_worker && m_worker->active;
+}
+
 bool SidecarClient::battle_active() const
 {
     return m_worker && m_worker->battle_active;
@@ -393,14 +398,30 @@ std::optional<size_t> SidecarClient::decide_macro(
     std::vector<Candidate> candidates,
     size_t fallback,
     json::value state,
-    std::string name)
+    std::string name,
+    std::vector<size_t> approved_ids,
+    std::string page_context)
 {
-    if (!m_worker || candidates.empty() || candidates.size() > 128) {
+    const bool encounter = scene == "encounter";
+    if (!m_worker || (encounter && (approved_ids.empty() || page_context.empty()))) {
         return fallback;
+    }
+    const bool priced_scene = scene == "shop" || scene == "recruit";
+    const int balance = state.get("hud", scene == "shop" ? "ingots" : "hope", -1);
+    auto selectable = [balance](const Candidate& candidate) {
+        return candidate.enabled && (!candidate.check_cost || (candidate.cost && *candidate.cost >= 0 &&
+                                                               (*candidate.cost == 0 || *candidate.cost <= balance)));
+    };
+    const auto native = std::ranges::find(candidates, fallback, &Candidate::index);
+    const std::optional<size_t> safe_native =
+        priced_scene && (native == candidates.end() || !selectable(*native)) ? std::nullopt : std::optional(fallback);
+    const auto on_failure = m_worker->active ? safe_native : std::optional(fallback);
+    if (candidates.empty() || candidates.size() > 128) {
+        return on_failure;
     }
     ensure_run_started();
     if (!m_worker->current) {
-        return fallback;
+        return on_failure;
     }
     auto promise = std::make_shared<std::promise<std::optional<size_t>>>();
     auto future = promise->get_future();
@@ -411,18 +432,27 @@ std::optional<size_t> SidecarClient::decide_macro(
                 name = std::move(name),
                 state = std::move(state),
                 candidates = std::move(candidates),
+                approved_ids = std::move(approved_ids),
+                page_context = std::move(page_context),
                 fallback,
+                safe_native,
+                priced_scene,
+                encounter,
+                selectable,
+                balance,
                 promise,
                 deadline]() mutable {
         if (run->id.empty() || std::chrono::steady_clock::now() >= deadline ||
             !sidecar_sync(port, run->id, ++run->sequence, std::move(state)) ||
             std::chrono::steady_clock::now() >= deadline) {
-            promise->set_value(fallback);
+            promise->set_value(safe_native);
             return;
         }
         json::array rows;
         for (const auto& candidate : candidates) {
-            json::value row = json::object { { "id", std::to_string(candidate.index) } };
+            json::value row = json::object { { "id", std::to_string(candidate.index) },
+                                             { "slot", candidate.index },
+                                             { "enabled", candidate.enabled } };
             if (!candidate.name.empty()) {
                 row["name"] = candidate.name;
             }
@@ -433,34 +463,73 @@ std::optional<size_t> SidecarClient::decide_macro(
             rows.push_back(std::move(row));
         }
         auto request_id = std::to_string(++run->sequence);
-        json::value data = json::object { { "run_id", run->id },
-                                          { "request_id", request_id },
-                                          { "scene", scene },
+        // The signature binds the reply to this observation. Encounter admission separately compares
+        // the full layout and verified handler again on the controller thread before any changed click.
+        const auto page = json::value(json::array { scene, name, page_context, balance, rows }).to_string();
+        const auto signature = std::to_string(std::hash<std::string> {}(page));
+        json::value data = json::object { { "macro_protocol", 3 },          { "run_id", run->id },
+                                          { "request_id", request_id },     { "native_id", std::to_string(fallback) },
+                                          { "page_signature", signature },  { "scene", scene },
                                           { "candidates", std::move(rows) } };
+        if (encounter) {
+            json::array approved;
+            for (const auto index : approved_ids) {
+                approved.push_back(std::to_string(index));
+            }
+            data["approved_ids"] = std::move(approved);
+        }
         if (!name.empty()) {
             data["name"] = name;
         }
+        const auto remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0) {
+            promise->set_value(safe_native);
+            return;
+        }
+        data["ttl_ms"] = remaining;
         auto reply = sidecar_post(port, L"/v1/macro/decide", data);
-        if (reply && (scene == "shop" || scene == "recruit") && reply->contains("candidate_id") &&
-            (*reply)["candidate_id"].is_null() && reply->get("source", std::string()) == "constraints" &&
-            reply->get("fallback_reason", std::string()) == "no_affordable_candidates") {
-            LogInfo << "Sidecar decision" << run->id << request_id << scene << "MAA" << fallback << "sidecar skip";
+        if (!reply || std::chrono::steady_clock::now() >= deadline || reply->get("macro_protocol", 0) != 3 ||
+            reply->get("run_id", std::string()) != run->id || reply->get("request_id", std::string()) != request_id ||
+            reply->get("page_signature", std::string()) != signature) {
+            LogWarn << "Unbound or late sidecar decision" << run->id << request_id << scene;
+            promise->set_value(safe_native);
+            return;
+        }
+        const auto action = reply->get("action", std::string());
+        if (action == "USE_NATIVE" && !reply->contains("candidate_id")) {
+            LogInfo << "Sidecar use native" << run->id << request_id << scene << fallback;
+        }
+        else if (action == "SELECT") {
+            const auto id = reply->get("candidate_id", std::string());
+            const auto it =
+                std::ranges::find_if(candidates, [&](const Candidate& c) { return std::to_string(c.index) == id; });
+            if (it != candidates.end() && selectable(*it) &&
+                (!encounter || it->index == fallback ||
+                 std::ranges::find(approved_ids, it->index) != approved_ids.end())) {
+                LogInfo << "Sidecar decision" << run->id << request_id << scene << "MAA" << fallback << "sidecar" << id
+                        << it->name;
+                promise->set_value(it->index);
+                return;
+            }
+            LogWarn << "Rejected sidecar candidate" << run->id << request_id << scene << id;
+        }
+        else if (
+            action == "SKIP" && priced_scene && !reply->contains("candidate_id") &&
+            reply->get("source", std::string()) == "constraints" &&
+            reply->get("fallback_reason", std::string()) == "no_affordable_candidates" &&
+            std::ranges::none_of(candidates, selectable)) {
+            LogInfo << "Sidecar skip" << run->id << request_id << scene;
             promise->set_value(std::nullopt);
             return;
         }
-        auto id = reply ? reply->get("candidate_id", std::string()) : std::string();
-        auto it = std::ranges::find_if(candidates, [&](const Candidate& c) { return std::to_string(c.index) == id; });
-        if (it == candidates.end()) {
-            LogWarn << "Invalid sidecar decision" << scene << request_id;
-            promise->set_value(fallback);
-            return;
+        else {
+            LogWarn << "Rejected sidecar action" << run->id << request_id << scene << action;
         }
-        LogInfo << "Sidecar decision" << run->id << request_id << scene << "MAA" << fallback << "sidecar" << id
-                << it->name;
-        promise->set_value(it->index);
+        promise->set_value(safe_native);
     };
     if (!m_worker->submit(std::move(job)) || !m_worker->active) {
-        return fallback;
+        return on_failure;
     }
     // Release the caller's promise so worker exceptions wake the waiter with a broken promise.
     promise.reset();
@@ -475,12 +544,17 @@ std::optional<size_t> SidecarClient::decide_macro(
     else {
         LogWarn << "Sidecar decision timed out";
     }
-    return fallback;
+    return on_failure;
 }
 }
 #else
 namespace asst
 {
+bool SidecarClient::macro_active() const
+{
+    return false;
+}
+
 bool SidecarClient::battle_active() const
 {
     return false;
@@ -519,8 +593,14 @@ void SidecarClient::sync_run(json::value, bool)
 {
 }
 
-std::optional<size_t>
-    SidecarClient::decide_macro(std::string, std::vector<Candidate>, size_t fallback, json::value, std::string)
+std::optional<size_t> SidecarClient::decide_macro(
+    std::string,
+    std::vector<Candidate>,
+    size_t fallback,
+    json::value,
+    std::string,
+    std::vector<size_t>,
+    std::string)
 {
     return fallback;
 }

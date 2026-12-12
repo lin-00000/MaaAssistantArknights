@@ -22,12 +22,15 @@ public:
         // A priced offer whose amount could not be read is sent as null.
         bool check_cost = false;
         std::optional<int> cost = std::nullopt;
+        bool enabled = true;
     };
 
     SidecarClient();
     ~SidecarClient();
 
     bool enabled() const { return m_worker != nullptr; }
+
+    bool macro_active() const;
 
     bool battle_active() const;
     std::chrono::milliseconds battle_timeout() const;
@@ -42,7 +45,9 @@ public:
         std::vector<Candidate> candidates,
         size_t fallback,
         json::value state,
-        std::string name = {});
+        std::string name = {},
+        std::vector<size_t> approved_ids = {},
+        std::string page_context = {});
 
 private:
     struct Worker;

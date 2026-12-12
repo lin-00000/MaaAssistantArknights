@@ -45,7 +45,10 @@ private:
     //   char_name: 干员名称
     //   is_rtl: 滑动方向 (true: 从右向左; false: 从左向右，需要先滑动到最左侧)
     // 返回值: 招募结果 (true: 成功; false: 失败)
-    bool recruit_appointed_char(const std::string& char_name, bool is_rtl = false);
+    bool recruit_appointed_char(
+        const std::string& char_name,
+        bool is_rtl = false,
+        std::optional<int> expected_cost = std::nullopt);
     // 选择干员
     void select_oper(const battle::roguelike::Recruitment& oper);
     // 保留月度干员晋升希望时，是否允许本次招募

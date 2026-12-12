@@ -147,7 +147,11 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 return 0;
             });
             m_map.update_node_costs();
-            const size_t next_node = choose_next_node(30);
+            const auto choice = choose_next_node(30);
+            if (!choice) {
+                return true;
+            }
+            const size_t next_node = *choice;
 
             // 若无法避免超过三场战斗则重开
             if (m_map.get_node_cost(next_node) >= 30) {
@@ -204,7 +208,11 @@ bool asst::RoguelikeRoutingTaskPlugin::_run()
                 return 0;
             });
             m_map.update_node_costs();
-            const size_t next_node = choose_next_node(2);
+            const auto choice = choose_next_node(2);
+            if (!choice) {
+                return true;
+            }
+            const size_t next_node = *choice;
 
             // 若无法避免超过两场战斗则重开
             if (m_map.get_node_cost(next_node) >= 2) {
@@ -523,7 +531,7 @@ void asst::RoguelikeRoutingTaskPlugin::refresh_following_combat_nodes()
     }
 }
 
-size_t asst::RoguelikeRoutingTaskPlugin::choose_next_node(int restart_cost) const
+std::optional<size_t> asst::RoguelikeRoutingTaskPlugin::choose_next_node(int restart_cost) const
 {
     const auto fallback = m_map.get_next_node();
     if (!m_config->sidecar.enabled() || m_map.get_node_cost(fallback) >= restart_cost) {
@@ -535,9 +543,26 @@ size_t asst::RoguelikeRoutingTaskPlugin::choose_next_node(int restart_cost) cons
             candidates.push_back({ node, type2name(m_map.get_node_type(node)) });
         }
     }
-    return m_config->sidecar
-        .decide_macro("route_fork", std::move(candidates), fallback, sidecar_state(ctrler()->get_image()))
-        .value_or(fallback);
+    const auto choice =
+        m_config->sidecar
+            .decide_macro("route_fork", std::move(candidates), fallback, sidecar_state(ctrler()->get_image()))
+            .value_or(fallback);
+    if (choice != fallback) {
+        const auto& theme = m_config->get_theme();
+        const int x = theme == RoguelikeTheme::JieGarden
+                          ? m_left_most_column_x_in_view
+                          : m_selected_x + (m_map.get_node_column(choice) == m_selected_column ? 0 : m_column_offset);
+        Matcher node(ctrler()->get_image());
+        node.set_task_info(theme + "@RoguelikeRoutingNodeAnalyze");
+        node.set_roi({ x, m_map.get_node_y(choice), m_node_width, m_node_height });
+        const auto result = node.analyze();
+        if (!result || RoguelikeMapInfo.templ2type(theme, result->templ_name) != m_map.get_node_type(choice)) {
+            LogWarn << __FUNCTION__ << "Route node changed before selection" << choice;
+            m_task_ptr->set_enable(false);
+            return std::nullopt;
+        }
+    }
+    return choice;
 }
 
 void asst::RoguelikeRoutingTaskPlugin::navigate_route()
@@ -565,7 +590,11 @@ void asst::RoguelikeRoutingTaskPlugin::navigate_route()
 
     m_map.update_node_costs();
 
-    const size_t next_node = choose_next_node(1000);
+    const auto choice = choose_next_node(1000);
+    if (!choice) {
+        return;
+    }
+    const size_t next_node = *choice;
 
     if (m_map.get_node_cost(next_node) >= 1000) {
         Task.set_task_base("RoguelikeRoutingAction", "Sarkaz@RoguelikeRoutingAction-ExitThenAbandon");

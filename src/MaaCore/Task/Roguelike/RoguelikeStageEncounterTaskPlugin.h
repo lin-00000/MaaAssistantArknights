@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -26,6 +27,7 @@ public:
     virtual ~RoguelikeStageEncounterTaskPlugin() override = default;
 
     virtual bool verify(AsstMsg msg, const json::value& details) const override;
+    void reset_in_run_variables() override;
 
     void set_blackflow_session(std::shared_ptr<blackflow::BlackFlowSession> session)
     {
@@ -56,6 +58,7 @@ private:
     {
         size_t index = 0;
         bool used_fallback = false;
+        std::string continuation;
     };
 
     static SelectionPlan plan_from_event(const Config::RoguelikeEvent& event, size_t choose_option);
@@ -64,6 +67,19 @@ private:
     bool update_option_list();
     std::optional<std::string> select_blackflow_option(const Config::RoguelikeEvent& event, size_t choose_option);
     std::optional<SelectedOption> select_event_option(const SelectionPlan& plan, std::string_view event_name);
+    static std::vector<std::string> option_layout(const OptionAnalyzer::Result& options);
+    std::optional<SelectedOption>
+        select_jiegarden_option(const Config::RoguelikeEvent& event, size_t native, bool used_fallback);
+    bool
+        click_guarded_option(const Config::RoguelikeEvent& event, size_t index, const std::vector<std::string>& layout);
+    bool resume_visible_continuation(const cv::Mat& image, bool title_unknown);
+    bool route_continuation(const std::string& handler);
+    bool handle_continuation_page();
+    bool select_candle_bearer(const cv::Mat& image);
+    void hold_continuation(std::string_view reason);
+    mutable std::string m_continuation_task;
+    std::filesystem::path m_pending_override;
+
     bool select_analyzed_option(size_t index);
     bool click_analyzed_option(size_t index);
     cv::Mat get_event_image();

@@ -134,6 +134,11 @@
         },
         {
             "name": "烛堂",
+            "continuation": {
+                "option": "借用司岁台库存",
+                "handler": "CandleV1",
+                "verified_layouts": []
+            },
             "option_num": 4,
             "choose": 4,
             "fallback_choices": [[3, 3]]
@@ -314,6 +319,11 @@
         },
         {
             "name": "百氏之乱",
+            "continuation": {
+                "option": "改换历史",
+                "handler": "HistoryV1",
+                "verified_layouts": []
+            },
             "option_num": 2,
             "choose": 2
         },

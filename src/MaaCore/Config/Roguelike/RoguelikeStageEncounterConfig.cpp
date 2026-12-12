@@ -53,6 +53,11 @@ bool asst::RoguelikeStageEncounterConfig::parse(const json::value& json)
                     event.name));
             return false;
         }
+        if (auto continuation = event_json.find("continuation"); continuation && theme == RoguelikeTheme::JieGarden) {
+            event.continuation_handler = continuation->get("handler", "");
+            event.continuation_option = continuation->get("option", "");
+            event.verified_layouts = continuation->get("verified_layouts", std::vector<std::vector<std::string>> {});
+        }
         event.next_event = event_json.get("next_event", "");
         if (const auto option_tasks = event_json.find("option_tasks"); option_tasks) {
             if (theme != RoguelikeTheme::BlackFlow || !option_tasks->is_object()) {

@@ -5,6 +5,8 @@
 #include "Task/ProcessTask.h"
 #include "Task/Roguelike/RoguelikeControlTaskPlugin.h"
 #include "Utils/Logger.hpp"
+#include "Vision/Matcher.h"
+#include "Vision/OCRer.h"
 #include "Vision/RegionOCRer.h"
 
 bool asst::RoguelikeInvestTaskPlugin::verify(AsstMsg msg, const json::value& details) const
@@ -13,17 +15,10 @@ bool asst::RoguelikeInvestTaskPlugin::verify(AsstMsg msg, const json::value& det
         return false;
     }
 
-    if (m_invset_error) {
-        return false;
-    }
-
-    const auto& task_name = details.get("details", "task", "");
-    if (task_name.ends_with("Roguelike@StageTraderInvestConfirm")) {
-        return m_invest_count < m_maximum;
-    }
-    else {
-        return false;
-    }
+    const auto& task = details.get("details", "task", "");
+    m_recover_empty_recruit = task == "JieGarden@Roguelike@InvestEmptyRecruit";
+    return m_recover_empty_recruit ||
+           (!m_invset_error && task.ends_with("Roguelike@StageTraderInvestConfirm") && m_invest_count < m_maximum);
 }
 
 bool asst::RoguelikeInvestTaskPlugin::load_params(const json::value& params)
@@ -35,6 +30,131 @@ bool asst::RoguelikeInvestTaskPlugin::load_params(const json::value& params)
 }
 
 bool asst::RoguelikeInvestTaskPlugin::_run()
+{
+    if (m_recover_empty_recruit) {
+        const auto image = ctrler()->get_image();
+        if (!image.empty()) {
+            OCRer empty(image);
+            empty.set_task_info("JieGarden@Roguelike@InvestEmptyRecruit");
+            Matcher recruit(image);
+            recruit.set_task_info("JieGarden@Roguelike@ChooseOperFlag");
+            Matcher give_up(image);
+            give_up.set_task_info("JieGarden@RoguelikeRecruit-GiveUp");
+            if (auto button = give_up.analyze(); button && recruit.analyze() && empty.analyze() && !need_exit()) {
+                LogInfo << __FUNCTION__ << "leaving confirmed empty recruitment after investment";
+                ctrler()->click(button->rect);
+                return true;
+            }
+        }
+        LogWarn << __FUNCTION__ << "empty recruitment changed before input";
+        return true;
+    }
+    return m_config->get_theme() == RoguelikeTheme::JieGarden ? invest_jiegarden() : invest();
+}
+
+bool asst::RoguelikeInvestTaskPlugin::invest_jiegarden()
+{
+    LogTraceFunction;
+
+    std::optional<int> deposit;
+    int count = 0;
+    bool outstanding = false;
+    int observations_without_progress = 0;
+    const int count_limit = m_maximum - m_invest_count;
+    const std::string confirm_task = m_config->get_theme() + "@Roguelike@StageTraderInvestConfirm";
+    std::string reason = "observation_timeout";
+    const auto match = [](const cv::Mat& image, const std::string& task) {
+        Matcher matcher(image);
+        matcher.set_task_info(task);
+        return matcher.analyze();
+    };
+    const auto valid_balance = [&](const std::optional<int>& balance) {
+        return balance && *balance >= 0 && *balance <= 999 &&
+               (!deposit || *balance == *deposit || (outstanding && *balance == *deposit + 1));
+    };
+    while (!need_exit() && observations_without_progress < 16) {
+        sleep(200);
+        if (need_exit()) {
+            break;
+        }
+        ++observations_without_progress;
+        auto image = ctrler()->get_image();
+        if (image.empty()) {
+            continue;
+        }
+        if (match(image, "Roguelike@StageTraderInvestSystemError")) {
+            m_invset_error = true;
+            reason = "machine_error";
+            sleep(500); // Wait for the balance to move into its error-state ROI.
+            if (!need_exit()) {
+                auto settled = ctrler()->get_image();
+                if (!settled.empty() && match(settled, "Roguelike@StageTraderInvestSystemError")) {
+                    const auto balance = get_deposit_when_error(settled);
+                    if (valid_balance(balance)) {
+                        if (deposit) {
+                            count += *balance - *deposit;
+                        }
+                        deposit = balance;
+                        outstanding = false;
+                    }
+                }
+            }
+            break;
+        }
+        if (!match(image, "Roguelike@StageTraderInvest-Arrow")) {
+            if (match(image, "JieGarden@Roguelike@ChooseOperFlag") &&
+                match(image, "JieGarden@RoguelikeRecruit-GiveUp")) {
+                reason = "recruitment_page";
+                break;
+            }
+            continue;
+        }
+        const auto balance = get_deposit(image);
+        if (!valid_balance(balance)) {
+            continue;
+        }
+        if (deposit && *balance > *deposit) {
+            ++count;
+            outstanding = false;
+            observations_without_progress = 0;
+        }
+        deposit = balance;
+        if (*deposit == 999 || count >= count_limit) {
+            reason = "limit";
+            break;
+        }
+        if (outstanding) {
+            continue;
+        }
+        const auto wallet = get_wallet(image);
+        if (!wallet || *wallet < 0) {
+            continue;
+        }
+        if (*wallet == 0) {
+            reason = "wallet_empty";
+            break;
+        }
+        if (auto button = match(image, confirm_task); button && !need_exit()) {
+            // Delivery may be uncertain even when the controller reports an error.
+            outstanding = true;
+            if (!ctrler()->click(button->rect)) {
+                reason = "input_unconfirmed";
+                break;
+            }
+        }
+    }
+    if (need_exit()) {
+        reason = "stopped";
+    }
+    if (reason == "observation_timeout" || reason == "input_unconfirmed") {
+        LogWarn << __FUNCTION__ << "investment observation ended" << reason << "unconfirmed input" << outstanding;
+        save_img(utils::path("debug") / utils::path("roguelike") / utils::path("invest_system"));
+    }
+
+    return finish_round(count, deposit, reason, outstanding);
+}
+
+bool asst::RoguelikeInvestTaskPlugin::invest()
 {
     LogTraceFunction;
 
@@ -133,12 +253,26 @@ bool asst::RoguelikeInvestTaskPlugin::_run()
         }
     }
 
+    return finish_round(count, deposit);
+}
+
+bool asst::RoguelikeInvestTaskPlugin::finish_round(
+    int count,
+    std::optional<int> deposit,
+    const std::string& reason,
+    bool outstanding)
+{
+    const int count_limit = m_maximum - m_invest_count;
     const auto total = count + m_invest_count;
 
     auto info = basic_info_with_what("RoguelikeInvestment");
     info["details"]["count"] = count;
     info["details"]["total"] = total;
-    info["details"]["deposit"] = deposit ? *deposit : -1;
+    info["details"]["deposit"] = deposit.value_or(-1);
+    if (!reason.empty()) {
+        info["details"]["end_reason"] = reason;
+        info["details"]["unconfirmed_input"] = outstanding;
+    }
     callback(AsstMsg::SubTaskExtraInfo, info);
 
     LogInfo << __FUNCTION__ << "invest round finished, count: " << count << ", total: " << total

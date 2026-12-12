@@ -529,6 +529,99 @@
             "JieGarden@Roguelike@RecruitOther"
         ]
     },
+    "JieGarden@Roguelike@EncounterResourcesV1": {
+        "algorithm": "JustReturn",
+        "specialParams": [1]
+    },
+    "JieGarden@Roguelike@EncounterCandleV1": {
+        "algorithm": "JustReturn",
+        "next": ["JieGarden@Roguelike@EncounterContinuationCandle"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterContinuationCandle": {
+        "algorithm": "OcrDetect",
+        "text": ["确认秉烛"],
+        "fullMatch": true,
+        "roi": [1030, 630, 250, 87],
+        "next": ["JieGarden@Roguelike@EncounterResultClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterHistoryV1": {
+        "algorithm": "JustReturn",
+        "next": ["JieGarden@Roguelike@EncounterContinuationHistory"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterContinuationHistory": {
+        "algorithm": "OcrDetect",
+        "text": ["稍作努力"],
+        "fullMatch": true,
+        "roi": [820, 230, 460, 120],
+        "next": ["JieGarden@Roguelike@EncounterHistoryOptionConfirm", "JieGarden@HistoryV1@Roguelike@ChooseOper", "JieGarden@Roguelike@EncounterHistoryVoucher"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterHistoryOptionConfirm": {
+        "template": "JieGarden@Roguelike@StageEncounterLeaveConfirm.png",
+        "roi": [1069, 0, 211, 700],
+        "action": "ClickSelf",
+        "postDelay": 300,
+        "next": ["JieGarden@HistoryV1@Roguelike@ChooseOper", "JieGarden@Roguelike@EncounterHistoryVoucher"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterHistoryVoucher": {
+        "template": "JieGarden@Roguelike@Recruit.png",
+        "roi": [80, 470, 1120, 154],
+        "action": "ClickSelf",
+        "postDelay": 500,
+        "next": ["JieGarden@HistoryV1@Roguelike@ChooseOper"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@HistoryV1@Roguelike@ChooseOper": {
+        "algorithm": "MatchTemplate",
+        "action": "DoNothing",
+        "template": "JieGarden@Roguelike@ChooseOperConfirm.png",
+        "roi": [1031, 606, 249, 114],
+        "next": ["JieGarden@Roguelike@EncounterHistoryGiveUpConfirm", "JieGarden@Roguelike@EncounterHistoryRecruitConfirm"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterHistoryRecruitConfirm": {
+        "template": "JieGarden@Roguelike@ChooseOperConfirm.png",
+        "roi": [1031, 606, 249, 114],
+        "action": "ClickSelf",
+        "postDelay": 500,
+        "next": ["JieGarden@Roguelike@EncounterHistoryGiveUpConfirm", "JieGarden@Roguelike@EncounterHistoryRecruitSkip", "JieGarden@Roguelike@EncounterResultClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterHistoryGiveUpConfirm": {
+        "template": "Roguelike@StageEncounterGiveUpRecruitConfirm.png",
+        "roi": [613, 410, 424, 171],
+        "action": "ClickSelf",
+        "postDelay": 500,
+        "next": ["JieGarden@Roguelike@EncounterResultClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterHistoryRecruitSkip": {
+        "template": "RecruitSkip.png",
+        "roi": [900, 0, 380, 120],
+        "action": "ClickSelf",
+        "postDelay": 500,
+        "next": ["JieGarden@Roguelike@EncounterResultClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterResultClose": {
+        "baseTask": "JieGarden@Roguelike@CloseEvent",
+        "template": "JieGarden@Roguelike@CloseEvent.png",
+        "next": ["JieGarden@Roguelike@EncounterContinuationMap"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterContinuationMap": {
+        "template": "Roguelike@TutorialButton.png",
+        "roi": [80, 0, 70, 70],
+        "next": ["JieGarden@Roguelike@Stages"]
+    },
+    "JieGarden@Roguelike@EncounterContinuationHold": {
+        "algorithm": "JustReturn",
+        "action": "Stop"
+    },
     "JieGarden@Roguelike@EnterAfterRecruit": {
         "roi": [1040, 240, 240, 179]
     },
@@ -1153,6 +1246,28 @@
             "JieGarden@Roguelike@TraderRandomShopping",
             "JieGarden@Roguelike@StageTraderLeave",
             "JieGarden@Roguelike@StageTraderLeaveConfirm"
+        ]
+    },
+    "JieGarden@Roguelike@StageTraderInvestConfirm": {
+        "template": "Roguelike@StageTraderInvestConfirm.png",
+        "next": [
+            "JieGarden@Roguelike@StageTraderInvestSystemError",
+            "JieGarden@Roguelike@StageTraderInvestCancel",
+            "JieGarden@Roguelike@InvestEmptyRecruit",
+            "JieGarden@Roguelike@TraderRandomShopping",
+            "JieGarden@Roguelike@StageTraderLeave"
+        ]
+    },
+    "JieGarden@Roguelike@InvestEmptyRecruit": {
+        "algorithm": "OcrDetect",
+        "roi": [595, 406, 170, 65],
+        "text": ["暂无干员"],
+        "fullMatch": true,
+        "postDelay": 500,
+        "next": [
+            "JieGarden@Roguelike@StageEncounterGiveUpRecruitConfirm",
+            "JieGarden@Roguelike@TraderRandomShopping",
+            "JieGarden@Roguelike@StageTraderLeave"
         ]
     },
     "JieGarden@Roguelike@StageTraderInvest-Wallet": {

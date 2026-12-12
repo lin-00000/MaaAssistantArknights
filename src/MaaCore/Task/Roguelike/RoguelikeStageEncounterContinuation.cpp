@@ -1,0 +1,312 @@
+#include "RoguelikeStageEncounterTaskPlugin.h"
+
+#include <algorithm>
+
+#include "Config/Miscellaneous/BattleDataConfig.h"
+#include "Config/TaskData.h"
+#include "Controller/Controller.h"
+#include "Task/ProcessTask.h"
+#include "Utils/Logger.hpp"
+#include "Vision/Miscellaneous/PipelineAnalyzer.h"
+#include "Vision/OCRer.h"
+
+namespace asst::jiegarden
+{
+constexpr std::string_view Judge = "JieGarden@Roguelike@StageEncounterJudgeOption";
+constexpr std::string_view Prefix = "JieGarden@Roguelike@";
+
+static std::optional<Rect> text_rect(const cv::Mat& image, const Rect& roi, const std::string& text)
+{
+    if (image.empty()) {
+        return std::nullopt;
+    }
+    OCRer reader(image, roi);
+    const auto lines = reader.analyze();
+    if (lines) {
+        auto it = std::ranges::find(*lines, text, &OCRer::Result::text);
+        if (it != lines->end()) {
+            return it->rect;
+        }
+    }
+    return std::nullopt;
+}
+
+static bool matches_branch(const RoguelikeStageEncounterConfig::RoguelikeEvent& event)
+{
+    return (event.name == "烛堂" && event.continuation_option == "借用司岁台库存" &&
+            event.continuation_handler == "CandleV1") ||
+           (event.name == "百氏之乱" && event.continuation_option == "改换历史" &&
+            event.continuation_handler == "HistoryV1");
+}
+
+static bool history_page(const cv::Mat& image)
+{
+    return text_rect(image, { 90, 440, 520, 116 }, "百氏之乱") &&
+           text_rect(image, { 820, 330, 460, 125 }, "招募一名随机职业的干员") &&
+           text_rect(image, { 820, 230, 460, 120 }, "稍作努力");
+}
+
+static bool candle_page(const cv::Mat& image)
+{
+    return text_rect(image, { 1030, 630, 250, 87 }, "确认秉烛") && text_rect(image, { 865, 635, 172, 82 }, "放弃");
+}
+
+static bool history_or_candle_page(const cv::Mat& image, const std::string& handler)
+{
+    return handler == "CandleV1" ? candle_page(image) : history_page(image);
+}
+}
+
+void asst::RoguelikeStageEncounterTaskPlugin::reset_in_run_variables()
+{
+    m_continuation_task.clear();
+    m_pending_override.clear();
+}
+
+std::vector<std::string> asst::RoguelikeStageEncounterTaskPlugin::option_layout(const OptionAnalyzer::Result& options)
+{
+    std::vector<std::string> layout;
+    for (const auto& option : options) {
+        layout.emplace_back((option.enabled ? "+" : "-") + option.text);
+    }
+    return layout;
+}
+
+std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
+    asst::RoguelikeStageEncounterTaskPlugin::select_jiegarden_option(
+        const Config::RoguelikeEvent& event,
+        size_t native,
+        bool used_fallback)
+{
+    const auto layout = option_layout(m_option_list);
+    const auto& handler = event.continuation_handler;
+    const auto version = Task.get("JieGarden@Roguelike@EncounterResourcesV1");
+    const bool has_handler =
+        jiegarden::matches_branch(event) && version && version->special_params == std::vector<int> { 1 };
+    // A changed selection owns this marker until its recognized map successor. A failed or interrupted
+    // run leaves the same resource/handler version closed to future overrides, including after restart.
+    const auto marker = has_handler ? UserDir.get() / utils::path("cache/maa-ai/encounters/JieGarden/resources-1") /
+                                          utils::path(handler)
+                                    : std::filesystem::path {};
+    std::error_code marker_error;
+    auto target = std::ranges::find(m_option_list, event.continuation_option, &OptionAnalyzer::Option::text);
+    const auto slot = static_cast<size_t>(target - m_option_list.begin()) + 1;
+    if (has_handler && target != m_option_list.end() && target->enabled && slot != native &&
+        std::ranges::count(m_option_list, event.continuation_option, &OptionAnalyzer::Option::text) == 1 &&
+        std::ranges::find(event.verified_layouts, layout) != event.verified_layouts.end() &&
+        m_config->sidecar.enabled() && !std::filesystem::exists(marker, marker_error) && !marker_error) {
+        const auto page =
+            json::array { "JieGarden", event.name, "initial", layout, event.continuation_option, handler, 1 };
+        std::vector<SidecarClient::Candidate> candidates;
+        for (size_t i = 0; i < m_option_list.size(); ++i) {
+            const auto& option = m_option_list[i];
+            candidates.push_back({ i + 1, option.text, false, std::nullopt, option.enabled });
+        }
+        auto choice = m_config->sidecar.decide_macro(
+            "encounter",
+            std::move(candidates),
+            native,
+            sidecar_state(ctrler()->get_image()),
+            event.name,
+            { slot },
+            json::value(page).to_string());
+        if (choice && *choice == slot) {
+            std::filesystem::create_directories(marker.parent_path(), marker_error);
+            if (!marker_error && std::filesystem::create_directory(marker, marker_error)) {
+                m_pending_override = marker;
+                if (!click_guarded_option(event, slot - 1, layout)) {
+                    hold_continuation("page_changed_or_selection_unconfirmed");
+                    return std::nullopt;
+                }
+                return SelectedOption { slot - 1, false, handler };
+            }
+            LogWarn << __FUNCTION__ << "Continuation already pending or marker unavailable" << handler;
+        }
+        // A slow or rejected proposal must not send the native click to a different page.
+        const auto current_image = ctrler()->get_image();
+        if (!jiegarden::text_rect(current_image, Task.get("Roguelike@StageEncounterOcr")->roi, event.name)) {
+            hold_continuation("event_changed_before_native");
+            return std::nullopt;
+        }
+        OptionAnalyzer current(current_image);
+        current.set_theme(m_config->get_theme());
+        if (!current.analyze() || option_layout(current.get_result()) != layout) {
+            hold_continuation("page_changed_before_native");
+            return std::nullopt;
+        }
+    }
+
+    // A native selection can itself lead to one of the known successors.
+    if (has_handler && target != m_option_list.end() && native == slot) {
+        if (!click_guarded_option(event, slot - 1, layout)) {
+            hold_continuation("native_branch_unconfirmed");
+            return std::nullopt;
+        }
+        return SelectedOption { slot - 1, used_fallback, handler };
+    }
+    if (!select_analyzed_option(native - 1)) {
+        return std::nullopt;
+    }
+    return SelectedOption { native - 1, used_fallback, {} };
+}
+
+bool asst::RoguelikeStageEncounterTaskPlugin::click_guarded_option(
+    const Config::RoguelikeEvent& event,
+    size_t index,
+    const std::vector<std::string>& layout)
+{
+    const auto image = ctrler()->get_image();
+    const Rect title_roi = Task.get("Roguelike@StageEncounterOcr")->roi;
+    if (!jiegarden::text_rect(image, title_roi, event.name)) {
+        return false;
+    }
+    OptionAnalyzer current(image);
+    current.set_theme(m_config->get_theme());
+    // Only override on a fully visible layout; a partial or scrolling page needs its own verification.
+    if (!current.analyze() || option_layout(current.get_result()) != layout || !current.get_result()[index].enabled) {
+        return false;
+    }
+    Rect rect = Task.get("JieGarden@RoguelikeEncounter-ClickOption")->specific_rect;
+    rect.y = current.get_result()[index].merged_y;
+    if (need_exit() || !ctrler()->click(rect)) {
+        return false;
+    }
+    bool confirmed = false;
+    for (int i = 0; i < 20 && sleep(250); ++i) {
+        const auto fresh = ctrler()->get_image();
+        if (fresh.empty()) {
+            return false;
+        }
+        if (jiegarden::history_or_candle_page(fresh, event.continuation_handler)) {
+            return true;
+        }
+        if (!confirmed && jiegarden::text_rect(fresh, title_roi, event.name)) {
+            Matcher confirm(fresh);
+            confirm.set_task_info("JieGarden@Roguelike@StageEncounterLeaveConfirm");
+            if (auto hit = confirm.analyze()) {
+                if (need_exit() || !ctrler()->click(hit->rect)) {
+                    return false;
+                }
+                confirmed = true;
+            }
+        }
+    }
+    return false;
+}
+
+bool asst::RoguelikeStageEncounterTaskPlugin::resume_visible_continuation(const cv::Mat& image, bool title_unknown)
+{
+    if (title_unknown ? jiegarden::candle_page(image) : jiegarden::history_page(image)) {
+        route_continuation(title_unknown ? "CandleV1" : "HistoryV1");
+        return true;
+    }
+    return false;
+}
+
+bool asst::RoguelikeStageEncounterTaskPlugin::route_continuation(const std::string& handler)
+{
+    const std::string entry = std::string(jiegarden::Prefix) + "Encounter" + handler;
+    if (!static_cast<ProcessTask*>(m_task_ptr)->override_next(jiegarden::Judge, { entry })) {
+        hold_continuation("missing_continuation_resource");
+        return false;
+    }
+    return true;
+}
+
+void asst::RoguelikeStageEncounterTaskPlugin::hold_continuation(std::string_view reason)
+{
+    LogWarn << __FUNCTION__ << "Encounter continuation stopped" << reason;
+    const auto frame = ctrler()->get_image();
+    if (!frame.empty()) {
+        save_img(frame, reason);
+    }
+    auto info = basic_info_with_what("RoguelikeEncounterContinuation");
+    info["details"] =
+        json::object { { "outcome", "stopped" }, { "reason", std::string(reason) }, { "task", m_continuation_task } };
+    callback(AsstMsg::SubTaskExtraInfo, info);
+    // Keep the durable marker. A later, unrelated native success must not clear it.
+    m_pending_override.clear();
+    m_task_ptr->set_enable(false);
+}
+
+bool asst::RoguelikeStageEncounterTaskPlugin::select_candle_bearer(const cv::Mat& image)
+{
+    if (!jiegarden::candle_page(image) || !jiegarden::text_rect(image, { 0, 95, 350, 213 }, "轻触右侧干员以查看详情")) {
+        return false;
+    }
+    OCRer cards(image, Rect { 395, 75, 875, 545 });
+    auto labels = cards.analyze();
+    if (!labels) {
+        return false;
+    }
+    sort_by_horizontal_(*labels);
+    auto card = std::ranges::find_if(*labels, [&](const auto& label) {
+        return BattleData.get_first_id(battle::Role::Unknown, label.text, true).has_value();
+    });
+    if (card == labels->end() || need_exit() || !ctrler()->click(card->rect)) {
+        return false;
+    }
+    for (int i = 0; i < 10 && sleep(250); ++i) {
+        const auto selected = ctrler()->get_image();
+        if (!jiegarden::candle_page(selected)) {
+            return false;
+        }
+        if (jiegarden::text_rect(selected, { 0, 0, 350, 620 }, card->text)) {
+            const auto confirm = jiegarden::text_rect(selected, { 1030, 630, 250, 87 }, "确认秉烛");
+            return confirm && !need_exit() && ctrler()->click(*confirm);
+        }
+    }
+    return false;
+}
+
+bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
+{
+    const auto image = ctrler()->get_image();
+    if (m_continuation_task.ends_with("Candle")) {
+        if (!select_candle_bearer(image)) {
+            hold_continuation("candle_identity_or_selection_unconfirmed");
+        }
+    }
+    else if (m_continuation_task.ends_with("History")) {
+        const auto action = jiegarden::text_rect(image, { 820, 230, 460, 120 }, "稍作努力");
+        if (!action || !jiegarden::history_page(image) || need_exit() || !ctrler()->click(*action)) {
+            hold_continuation("history_reward_page_unconfirmed");
+        }
+    }
+    else if (m_continuation_task.ends_with("Map")) {
+        std::vector<std::string> nodes;
+        const auto stages = Task.get("JieGarden@Roguelike@Stages");
+        for (const auto& task : stages->next) {
+            if ((task.starts_with("JieGarden@Roguelike@Stage") &&
+                 task.find('@', std::string_view("JieGarden@Roguelike@").size()) == std::string::npos) ||
+                task == "JieGarden@Roguelike@NextLevel") {
+                auto node = Task.get(task);
+                if (node && node->algorithm != AlgorithmType::JustReturn) {
+                    nodes.push_back(task);
+                }
+            }
+        }
+        PipelineAnalyzer map(image, {}, m_inst);
+        map.set_tasks(std::move(nodes));
+        if (image.empty() || !map.analyze()) {
+            hold_continuation("map_node_unconfirmed");
+        }
+        else {
+            if (!m_pending_override.empty()) {
+                std::error_code error;
+                std::filesystem::remove(m_pending_override, error);
+                if (error) {
+                    LogWarn << __FUNCTION__ << "Unable to clear completed continuation marker" << error.message();
+                }
+                m_pending_override.clear();
+            }
+            auto info = basic_info_with_what("RoguelikeEncounterContinuation");
+            info["details"] = json::object { { "outcome", "map_ready" } };
+            callback(AsstMsg::SubTaskExtraInfo, info);
+        }
+    }
+    else {
+        hold_continuation("expected_successor_missing");
+    }
+    return true;
+}

@@ -18,6 +18,9 @@ public:
 
 private:
     virtual bool _run() override;
+    bool invest_jiegarden();
+    bool invest();
+    bool finish_round(int count, std::optional<int> deposit, const std::string& reason = {}, bool outstanding = false);
     std::optional<int> ocr_count(const auto& img, const auto& task_name) const;
     bool is_investment_available(const cv::Mat& image) const;
     bool is_investment_error(const cv::Mat& image) const;
@@ -29,6 +32,7 @@ private:
     std::optional<int> get_wallet(const cv::Mat& image) const;
     void stop_roguelike() const;
 
+    mutable bool m_recover_empty_recruit = false;
     int m_invest_count = 0;
     int m_maximum = 0;             // 最大投资次数
     bool m_stop_when_full = false; // 存款满了就停止

@@ -170,6 +170,16 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
         const auto choice =
             m_config->sidecar.decide_macro("copper", std::move(candidates), fallback, sidecar_state(image));
         max_pickup_it = m_pending_copper.begin() + choice.value_or(fallback);
+        if (m_config->sidecar.macro_active()) {
+            RoguelikeCoppersAnalyzer current(ctrler()->get_image());
+            if (!current.analyze_pickup() ||
+                !std::ranges::equal(detections, current.get_detections(), [](const auto& first, const auto& second) {
+                    return first.name == second.name && first.click_point == second.click_point;
+                })) {
+                LogWarn << __FUNCTION__ << "Copper page changed before selection";
+                return CopperTaskResult::SKIPPED;
+            }
+        }
     }
 
     LogInfo << __FUNCTION__ << "| selecting copper: " << max_pickup_it->first.name
