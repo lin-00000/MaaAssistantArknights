@@ -106,7 +106,8 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
     std::error_code marker_error;
     auto target = std::ranges::find(m_option_list, event.continuation_option, &OptionAnalyzer::Option::text);
     const auto slot = static_cast<size_t>(target - m_option_list.begin()) + 1;
-    if (has_handler && target != m_option_list.end() && target->enabled && slot != native &&
+    if (has_handler && layout.size() == event.option_num && target != m_option_list.end() && target->enabled &&
+        slot != native &&
         std::ranges::count(m_option_list, event.continuation_option, &OptionAnalyzer::Option::text) == 1 &&
         std::ranges::find(event.verified_layouts, layout) != event.verified_layouts.end() &&
         m_config->sidecar.enabled() && !std::filesystem::exists(marker, marker_error) && !marker_error) {
@@ -138,14 +139,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
             LogWarn << __FUNCTION__ << "Continuation already pending or marker unavailable" << handler;
         }
         // A slow or rejected proposal must not send the native click to a different page.
-        const auto current_image = ctrler()->get_image();
-        if (!jiegarden::text_rect(current_image, jiegarden::branch_title_roi(handler), event.name)) {
-            hold_continuation("event_changed_before_native");
-            return std::nullopt;
-        }
-        OptionAnalyzer current(current_image);
-        current.set_theme(m_config->get_theme());
-        if (!current.analyze() || option_layout(current.get_result()) != layout) {
+        if (!verified_option_y(event, native - 1, layout)) {
             hold_continuation("page_changed_before_native");
             return std::nullopt;
         }
@@ -165,24 +159,86 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
     return SelectedOption { native - 1, used_fallback, {} };
 }
 
+std::optional<int> asst::RoguelikeStageEncounterTaskPlugin::verified_option_y(
+    const Config::RoguelikeEvent& event,
+    size_t index,
+    const std::vector<std::string>& layout)
+{
+    const Rect title_roi = jiegarden::branch_title_roi(event.continuation_handler);
+    const auto& theme = m_config->get_theme();
+
+    struct View
+    {
+        size_t first;
+        OptionAnalyzer::Result options;
+    };
+
+    // Map a visible run of rows back to the original full scan. An ambiguous or reordered
+    // slice is never a new list of slot IDs.
+    auto read_view = [&](const cv::Mat& frame) -> std::optional<View> {
+        if (!jiegarden::text_rect(frame, title_roi, event.name) || need_exit()) {
+            return std::nullopt;
+        }
+        OptionAnalyzer reader(frame);
+        reader.set_theme(theme);
+        if (!reader.analyze()) {
+            return std::nullopt;
+        }
+        auto rows = option_layout(reader.get_result());
+        auto hit = std::search(layout.begin(), layout.end(), rows.begin(), rows.end());
+        if (rows.empty() || hit == layout.end() ||
+            std::search(hit + 1, layout.end(), rows.begin(), rows.end()) != layout.end()) {
+            return std::nullopt;
+        }
+        return View { static_cast<size_t>(hit - layout.begin()), reader.get_result() };
+    };
+    auto frame = ctrler()->get_image();
+    auto view = read_view(frame);
+    if (!view) {
+        return std::nullopt;
+    }
+    if (view->options.size() != layout.size()) {
+        // Taller layouts hide an edge row behind the HUD. On the already-identified event
+        // repeat the same bounded top-to-bottom scan used for the native option list.
+        if (!move_to_option_list_head()) {
+            return std::nullopt;
+        }
+        frame = ctrler()->get_image();
+        auto top = read_view(frame);
+        if (!top || top->first != 0) {
+            return std::nullopt;
+        }
+        OptionAnalyzer merged(frame);
+        merged.set_theme(theme);
+        if (!move_forward()) {
+            return std::nullopt;
+        }
+        frame = ctrler()->get_image();
+        view = read_view(frame);
+        if (!view || view->first + view->options.size() != layout.size() || !merged.merge_image(frame) ||
+            !merged.analyze() || option_layout(merged.get_result()) != layout) {
+            return std::nullopt;
+        }
+    }
+    if (index < view->first || index - view->first >= view->options.size()) {
+        return std::nullopt;
+    }
+    const auto& target = view->options[index - view->first];
+    return target.enabled ? std::optional(target.merged_y) : std::nullopt;
+}
+
 bool asst::RoguelikeStageEncounterTaskPlugin::click_guarded_option(
     const Config::RoguelikeEvent& event,
     size_t index,
     const std::vector<std::string>& layout)
 {
-    const auto image = ctrler()->get_image();
+    auto y = verified_option_y(event, index, layout);
+    if (!y) {
+        return false;
+    }
     const Rect title_roi = jiegarden::branch_title_roi(event.continuation_handler);
-    if (!jiegarden::text_rect(image, title_roi, event.name)) {
-        return false;
-    }
-    OptionAnalyzer current(image);
-    current.set_theme(m_config->get_theme());
-    // Only override on a fully visible layout; a partial or scrolling page needs its own verification.
-    if (!current.analyze() || option_layout(current.get_result()) != layout || !current.get_result()[index].enabled) {
-        return false;
-    }
     Rect rect = Task.get("JieGarden@RoguelikeEncounter-ClickOption")->specific_rect;
-    rect.y = current.get_result()[index].merged_y;
+    rect.y = *y;
     if (need_exit() || !ctrler()->click(rect)) {
         return false;
     }

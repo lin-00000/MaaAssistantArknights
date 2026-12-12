@@ -68,6 +68,8 @@ private:
     std::optional<std::string> select_blackflow_option(const Config::RoguelikeEvent& event, size_t choose_option);
     std::optional<SelectedOption> select_event_option(const SelectionPlan& plan, std::string_view event_name);
     static std::vector<std::string> option_layout(const OptionAnalyzer::Result& options);
+    std::optional<int>
+        verified_option_y(const Config::RoguelikeEvent& event, size_t index, const std::vector<std::string>& layout);
     std::optional<SelectedOption>
         select_jiegarden_option(const Config::RoguelikeEvent& event, size_t native, bool used_fallback);
     bool
