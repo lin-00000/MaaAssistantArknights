@@ -65,6 +65,7 @@ private:
         const RecruitOverride* proposal = nullptr,
         bool reverse_on_miss = false);
     static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
+    bool settle_recruit_scroll(cv::Mat& image);
     bool stop_changed_recruit();
     // 选择干员
     void select_oper(const battle::roguelike::Recruitment& oper);

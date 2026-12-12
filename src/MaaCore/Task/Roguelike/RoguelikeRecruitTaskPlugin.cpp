@@ -64,6 +64,44 @@ bool asst::RoguelikeRecruitTaskPlugin::same_recruit_page(const cv::Mat& before, 
     return true;
 }
 
+bool asst::RoguelikeRecruitTaskPlugin::settle_recruit_scroll(cv::Mat& image)
+{
+    // Inertia can move the last column after the normal swipe delay. Observe the list
+    // before reading cards. Never rebase the page signature after sending a decision.
+    const cv::Rect list(395, 75, 875, 545);
+    if (image.cols < list.br().x || image.rows < list.br().y || !recruit_page_visible(image)) {
+        return false;
+    }
+    for (int attempt = 0; attempt < 5 && !need_exit(); ++attempt) {
+        sleep(120);
+        auto next = ctrler()->get_image();
+        if (need_exit() || next.size() != image.size() || next.type() != image.type() || !recruit_page_visible(next)) {
+            return false;
+        }
+        const auto previous = image(list);
+        const auto current = next(list);
+        if (cv::norm(previous, current, cv::NORM_L1) <= 2.0 * list.area() * image.channels()) {
+            image = std::move(next);
+            return true;
+        }
+
+        // Only follow horizontal motion of the same artwork within half a column.
+        constexpr int margin = 195;
+        const cv::Rect strip(margin, 0, list.width - 2 * margin, list.height);
+        cv::Mat scores;
+        cv::matchTemplate(current, previous(strip), scores, cv::TM_CCOEFF_NORMED);
+        double score = 0;
+        cv::Point match;
+        cv::minMaxLoc(scores, nullptr, &score, nullptr, &match);
+        if (!(score >= 0.95) || match.x == margin) {
+            return false;
+        }
+        LogTrace << "Recruit list still moving" << match.x - margin << score;
+        image = std::move(next);
+    }
+    return false;
+}
+
 bool asst::RoguelikeRecruitTaskPlugin::stop_changed_recruit()
 {
     LogWarn << "Recruitment offer changed or could not be confirmed; stopping before further input";
@@ -289,6 +327,9 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             return false;
         }
         image = ctrler()->get_image();
+        if (guarded && i > 0 && !settle_recruit_scroll(image)) {
+            return stop_changed_recruit();
+        }
         RoguelikeRecruitImageAnalyzer analyzer(image);
         if (!analyzer.analyze()) {
             Log.trace(__FUNCTION__, "| Page", i, "recruit list analyse failed");
@@ -702,7 +743,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             return false;
         }
         auto image = ctrler()->get_image();
-        if (scanned_cards && !recruit_page_visible(image)) {
+        if (scanned_cards && (i == 0 ? !recruit_page_visible(image) : !settle_recruit_scroll(image))) {
             return stop_changed_recruit();
         }
         RoguelikeRecruitImageAnalyzer analyzer(image);
