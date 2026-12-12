@@ -41,9 +41,15 @@ static bool matches_branch(const RoguelikeStageEncounterConfig::RoguelikeEvent& 
 
 static bool history_page(const cv::Mat& image)
 {
-    return text_rect(image, { 90, 440, 520, 116 }, "百氏之乱") &&
+    return text_rect(image, { 140, 482, 110, 45 }, "百氏之乱") &&
            text_rect(image, { 820, 330, 460, 125 }, "招募一名随机职业的干员") &&
            text_rect(image, { 820, 230, 460, 120 }, "稍作努力");
+}
+
+static Rect branch_title_roi(const std::string& handler)
+{
+    // Omit the decorative circle immediately after the event name.
+    return { 140, 457, handler == "CandleV1" ? 69 : 110, 74 };
 }
 
 static bool candle_page(const cv::Mat& image)
@@ -124,7 +130,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
         }
         // A slow or rejected proposal must not send the native click to a different page.
         const auto current_image = ctrler()->get_image();
-        if (!jiegarden::text_rect(current_image, Task.get("Roguelike@StageEncounterOcr")->roi, event.name)) {
+        if (!jiegarden::text_rect(current_image, jiegarden::branch_title_roi(handler), event.name)) {
             hold_continuation("event_changed_before_native");
             return std::nullopt;
         }
@@ -156,7 +162,7 @@ bool asst::RoguelikeStageEncounterTaskPlugin::click_guarded_option(
     const std::vector<std::string>& layout)
 {
     const auto image = ctrler()->get_image();
-    const Rect title_roi = Task.get("Roguelike@StageEncounterOcr")->roi;
+    const Rect title_roi = jiegarden::branch_title_roi(event.continuation_handler);
     if (!jiegarden::text_rect(image, title_roi, event.name)) {
         return false;
     }
