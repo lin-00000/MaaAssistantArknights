@@ -39,7 +39,8 @@ static bool matches_branch(const RoguelikeStageEncounterConfig::RoguelikeEvent& 
     return (event.name == "烛堂" && event.continuation_option == "借用司岁台库存" &&
             event.continuation_handler == "CandleV1") ||
            (event.name == "百氏之乱" && event.continuation_option == "改换历史" &&
-            event.continuation_handler == "HistoryV2" && Task.get("JieGarden@Roguelike@EncounterHistoryV2") &&
+            event.continuation_handler == "HistoryV3" && Task.get("JieGarden@Roguelike@EncounterHistoryV3") &&
+            Task.get("JieGarden@Roguelike@EncounterContinuationHistoryClose") &&
             Task.get("JieGarden@Roguelike@EncounterContinuationHistoryReveal"));
 }
 
@@ -188,6 +189,30 @@ static std::optional<std::string> expanded_option_name(const cv::Mat& image, con
         }
     }
     return name;
+}
+
+static std::optional<Rect> history_close_button(const cv::Mat& image)
+{
+    if (image.cols != 1280 || image.rows != 720) {
+        return std::nullopt;
+    }
+    Matcher check(image);
+    check.set_task_info("JieGarden@Roguelike@EncounterContinuationHistoryClose");
+    const auto hit = check.analyze();
+    if (!hit) {
+        return std::nullopt;
+    }
+    // Normalized correlation is already high during the non-interactive fade-in.
+    const auto& r = hit->rect;
+    if (std::abs(r.x - 622) > 4 || std::abs(r.y - 640) > 4 || r.width != 35 || r.height != 35) {
+        return std::nullopt;
+    }
+    cv::Mat white;
+    cv::inRange(image(cv::Rect(r.x, r.y, r.width, r.height)), cv::Scalar::all(235), cv::Scalar::all(255), white);
+    if (cv::countNonZero(white) * 2 < r.width * r.height || !text_rect(image, { 307, 483, 120, 48 }, "百氏之乱")) {
+        return std::nullopt;
+    }
+    return r;
 }
 
 static bool bosky_map_visible(const cv::Mat& image)
@@ -445,7 +470,7 @@ asst::RoguelikeStageEncounterTaskPlugin::GuardedClick asst::RoguelikeStageEncoun
 bool asst::RoguelikeStageEncounterTaskPlugin::resume_visible_continuation(const cv::Mat& image, bool title_unknown)
 {
     if (title_unknown ? jiegarden::candle_page(image) : jiegarden::history_page(image)) {
-        route_continuation(title_unknown ? "CandleV1" : "HistoryV2");
+        route_continuation(title_unknown ? "CandleV1" : "HistoryV3");
         return true;
     }
     return false;
@@ -537,6 +562,24 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
             hold_continuation("history_reward_page_unconfirmed");
         }
     }
+    else if (m_continuation_task.ends_with("HistoryClose")) {
+        std::optional<Rect> previous;
+        for (int i = 0; i < 9 && !need_exit(); ++i) {
+            if (i && !sleep(350)) {
+                break;
+            }
+            const auto button = jiegarden::history_close_button(i ? ctrler()->get_image() : image);
+            if (button && previous && std::abs(button->x - previous->x) <= 2 &&
+                std::abs(button->y - previous->y) <= 2) {
+                if (need_exit() || !ctrler()->click(*button)) {
+                    hold_continuation("history_close_input_failed");
+                }
+                return true;
+            }
+            previous = button;
+        }
+        hold_continuation("history_close_unconfirmed");
+    }
     else if (m_continuation_task.ends_with("HistoryReveal")) {
         // No generic RecruitWithoutButton fallback. The next edges contain only the
         // epilogue and map, so a missed click cannot repeat on another screen.
@@ -555,7 +598,7 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
                 matcher.set_task_info(name);
                 return matcher.analyze().has_value();
             };
-            if (visible("JieGarden@Roguelike@EncounterResultClose") ||
+            if (visible("JieGarden@Roguelike@EncounterContinuationHistoryClose") ||
                 visible("JieGarden@Roguelike@EncounterContinuationMap")) {
                 return true;
             }
