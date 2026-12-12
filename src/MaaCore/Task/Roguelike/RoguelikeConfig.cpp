@@ -276,6 +276,53 @@ std::optional<asst::MonthlySquadTask>
     return m_monthly_squad_task;
 }
 
+void asst::RoguelikeConfig::observe_transition(std::string_view task)
+{
+    if (!sidecar.enabled()) {
+        return;
+    }
+    auto& evidence = m_status.observed;
+    if (task == "SquadConfirm") {
+        evidence.squad_prompt = !m_squad.empty();
+    }
+    else if (
+        evidence.squad_prompt && (task.starts_with("LastReward") || task == "RolesDefault" || task == "RecruitMain")) {
+        sidecar.sync_observation(json::object { { "squad", m_squad } });
+        evidence.squad_prompt = false;
+    }
+    if (evidence.purchase) {
+        if (task == "TraderRandomShoppingConfirm") {
+            evidence.purchase->prompt = true;
+        }
+        else if (
+            task == "TraderRandomShoppingCancel" || task == "StageTraderLeave" || task == "ChooseOperFlag" ||
+            task == "NextLevel" || task.ends_with("Enter")) {
+            evidence.purchase.reset();
+        }
+    }
+    const bool recruited = !evidence.pending_oper.empty() &&
+                           ((evidence.recruit_prompt == "ChooseOperConfirm" && task == "RecruitSkip") ||
+                            (evidence.recruit_prompt == "EncounterHistoryRecruitConfirm" &&
+                             (task == "EncounterHistoryRecruitSkip" || task == "HistoryRevealVerified")));
+    if (recruited) {
+        const auto found = m_status.opers.find(evidence.pending_oper);
+        if (found != m_status.opers.end()) {
+            evidence.opers[found->first] = found->second;
+        }
+    }
+    if (!evidence.pending_oper.empty() &&
+        (recruited || task == "StageEncounterGiveUpRecruitConfirm" || task == "EncounterHistoryGiveUpConfirm" ||
+         task == "ChooseOperFlag" || task == "DropsFlag" || task == "NextLevel" || task.ends_with("Enter"))) {
+        evidence.pending_oper.clear();
+        evidence.recruit_prompt.clear();
+    }
+    else if (
+        !evidence.pending_oper.empty() && (task == "ChooseOperConfirm" || task == "EncounterHistoryRecruitConfirm")) {
+        evidence.recruit_prompt = task;
+    }
+    sidecar.observe_task(task, recruited);
+}
+
 void asst::RoguelikeConfig::clear()
 {
     m_squad.clear();

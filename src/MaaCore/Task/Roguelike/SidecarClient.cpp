@@ -42,7 +42,6 @@ void SidecarClient::end_observation(std::string reason)
         m_pending.successor("unknown", std::nullopt, std::nullopt, std::move(reason));
         m_pending = {};
         m_pending_scene.clear();
-        m_confirm_prompt = false;
     }
 }
 
@@ -56,16 +55,20 @@ void SidecarClient::follow_click(
         return;
     }
     end_observation("next_selection_without_confirmation");
-    decision.execution(actual, sent, std::nullopt, sent ? "controller_accepted" : "input_failed");
+    decision.execution(
+        sent ? actual : std::nullopt,
+        sent ? std::optional(true) : std::nullopt,
+        std::nullopt,
+        sent ? "controller_accepted" : "delivery_unknown");
     if (sent) {
         m_pending = decision;
         m_pending_scene = std::move(scene);
     }
 }
 
-void SidecarClient::observe_task(std::string_view task, bool recognized)
+void SidecarClient::observe_task(std::string_view task, bool recruited)
 {
-    if (!enabled() || !recognized) {
+    if (!enabled()) {
         return;
     }
     if (task == "AbandonConfirm") {
@@ -77,25 +80,39 @@ void SidecarClient::observe_task(std::string_view task, bool recognized)
     if (!m_pending.report) {
         return;
     }
-    const bool recruit = m_pending_scene == "recruit";
-    if (recruit && task == "ChooseOperConfirm") {
-        m_confirm_prompt = true;
-        return;
-    }
+    recruited = recruited && m_pending_scene == "recruit";
     const bool entered = (task.starts_with("Stage") && task.ends_with("Enter")) || task == "NextLevel";
-    const bool recruited = recruit && m_confirm_prompt && task == "RecruitSkip";
-    const bool routed = m_pending_scene == "route_fork" && entered;
-    if (recruited || routed || entered || task == "DropsFlag" || task == "StageTraderLeave" ||
-        task == "AbandonConfirm" || task == "MissionFailedFlag") {
+    const bool cancelled = task == "StageEncounterGiveUpRecruitConfirm" || task == "EncounterHistoryGiveUpConfirm" ||
+                           task == "TraderRandomShoppingCancel";
+    if (recruited || entered || cancelled || task == "DropsFlag" || task == "StageTraderLeave" ||
+        task == "AbandonConfirm" || task == "MissionFailedFlag" || task == "ChooseOperFlag") {
+        // A recognized node is evidence of progress, not of which route was taken.
         const bool progressed = task != "AbandonConfirm" && task != "MissionFailedFlag";
         m_pending.successor(
             std::string(task),
             progressed,
-            (recruited || routed) ? std::optional(true) : std::nullopt,
-            recruited || routed ? "confirmed_transition" : "purchase_or_selection_unverified");
+            recruited ? std::optional(true) : std::nullopt,
+            recruited   ? "confirmed_transition"
+            : cancelled ? "cancelled"
+                        : "selection_unverified");
         m_pending = {};
         m_pending_scene.clear();
-        m_confirm_prompt = false;
+    }
+}
+
+void SidecarClient::confirm_purchase(int paid)
+{
+    if (m_pending.report && m_pending_scene == "shop" && paid > 0) {
+        m_pending.report(
+            json::object { { "phase", "successor" },
+                           { "page", "shop" },
+                           { "continued", true },
+                           { "confirmed", true },
+                           { "recovered", false },
+                           { "reason", "item_removed_and_price_debited" } });
+        m_pending.report(json::object { { "phase", "reward" }, { "deltas", json::object { { "ingots", -paid } } } });
+        m_pending = {};
+        m_pending_scene.clear();
     }
 }
 }
@@ -439,15 +456,15 @@ std::future<std::optional<json::value>> SidecarClient::request_battle_plan(json:
     return future;
 }
 
-void SidecarClient::reset_run()
+void SidecarClient::reset_run(std::string reason)
 {
     if (m_worker) {
-        end_observation("run_reset");
+        end_observation(reason);
         if (const auto run = m_worker->current; run && run->started) {
             const auto elapsed = std::chrono::steady_clock::now() - *run->started;
             json::value terminal =
                 json::object { { "terminal", m_abandoned ? "abandoned" : "interrupted" },
-                               { "reason", "restart_without_settlement" },
+                               { "reason", std::move(reason) },
                                { "elapsed_ms",
                                  std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() } };
             sync_observation(json::object { { "settlement", std::move(terminal) } });
@@ -779,7 +796,7 @@ struct SidecarClient::Worker
 SidecarClient::SidecarClient() = default;
 SidecarClient::~SidecarClient() = default;
 
-void SidecarClient::reset_run()
+void SidecarClient::reset_run(std::string)
 {
 }
 

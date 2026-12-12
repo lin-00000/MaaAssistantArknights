@@ -208,10 +208,15 @@ bool asst::RoguelikeTask::run()
     }
     try {
         const bool result = InterfaceTask::run();
+        m_config_ptr->sidecar.reset_run(
+            need_exit() ? "task_stopped"
+            : result    ? "chain_ended_without_settlement"
+                        : "task_chain_error");
         finish_run();
         return result;
     }
     catch (...) {
+        m_config_ptr->sidecar.reset_run("task_exception");
         finish_run();
         throw;
     }

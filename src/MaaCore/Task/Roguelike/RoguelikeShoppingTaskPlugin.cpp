@@ -1,5 +1,6 @@
 #include "RoguelikeShoppingTaskPlugin.h"
 
+#include <algorithm>
 #include <array>
 
 #include "Config/Miscellaneous/BattleDataConfig.h"
@@ -169,6 +170,20 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
     }
 
     const auto& raw_result = analyzer.get_result();
+    auto& inventory = m_config->status().observed;
+    if (inventory.purchase) {
+        auto prior = std::move(*inventory.purchase);
+        inventory.purchase.reset();
+        // A click, or a confirmation button alone, cannot establish that an item arrived.
+        if (prior.prompt && !raw_result.empty() &&
+            std::ranges::none_of(raw_result, [&](const auto& row) { return row.text == prior.label; })) {
+            const int balance = sidecar_state(image).get("hud", "ingots", -1);
+            if (balance >= 0 && prior.balance - balance == prior.price) {
+                inventory.collections.emplace_back(std::move(prior.item));
+                m_config->sidecar.confirm_purchase(prior.price);
+            }
+        }
+    }
 
     struct Label
     {
@@ -339,18 +354,26 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
         if (wallet) {
             state["hud"]["ingots"] = *wallet;
         }
+        const int prior_balance = state.get("hud", "ingots", -1);
         const auto decision = m_config->sidecar.decide_macro("shop", candidates, 0, std::move(state));
         if (!decision.candidate) {
             decision.execution(std::nullopt, false, std::nullopt, "no_eligible_offer");
             return true;
         }
-        const auto purchase = [&](size_t index, const Rect& rect) {
+        const auto purchase = [&](size_t index, const Rect& rect, int balance) {
             const auto sent = buy(offers[index].goods, rect);
+            if (sent && theme == RoguelikeTheme::JieGarden && candidates[index].cost && *candidates[index].cost > 0 &&
+                balance >= *candidates[index].cost) {
+                inventory.purchase = RoguelikeObservedInventory::Purchase { offers[index].goods.name,
+                                                                            offers[index].label.item.text,
+                                                                            *candidates[index].cost,
+                                                                            balance };
+            }
             m_config->sidecar.follow_click(decision, "shop", index, sent);
         };
         const auto selected = *decision.candidate;
         if (!m_config->sidecar.macro_active() || (theme != RoguelikeTheme::JieGarden && selected == 0)) {
-            purchase(selected, offers[selected].label.item.rect);
+            purchase(selected, offers[selected].label.item.rect, prior_balance);
             return true;
         }
 
@@ -414,10 +437,10 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
                 decision.execution(std::nullopt, false, std::nullopt, "price_or_wallet_changed");
                 return false;
             }
-            purchase(selected, proposed->rect);
+            purchase(selected, proposed->rect, available);
         }
         else if (const auto native = observe_offer(0); native && native->payable) {
-            purchase(0, native->rect);
+            purchase(0, native->rect, available);
         }
         else {
             decision.execution(std::nullopt, false, std::nullopt, "expired_no_safe_native");

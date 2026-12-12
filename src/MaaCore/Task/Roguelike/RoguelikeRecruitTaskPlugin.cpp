@@ -644,8 +644,12 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 Matcher give_up(current);
                 give_up.set_task_info("JieGarden@RoguelikeRecruit-GiveUp");
                 const auto button = give_up.analyze();
-                if (!button || need_exit() || !ctrler()->click(button->rect)) {
+                if (!button || need_exit()) {
                     decision.execution(std::nullopt, false, std::nullopt, "give_up_unavailable");
+                    return stop_changed_recruit();
+                }
+                if (!ctrler()->click(button->rect)) {
+                    decision.execution(std::nullopt, std::nullopt, std::nullopt, "delivery_unknown");
                     return stop_changed_recruit();
                 }
                 decision.execution(std::nullopt, true, std::nullopt, "give_up_requested");
@@ -674,7 +678,11 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         if (!choice) {
             // ChooseOper normally continues to the confirm button; explicitly open the native give-up dialog.
             const bool requested = ProcessTask(*this, { theme + "@RoguelikeRecruit-GiveUp" }).run();
-            decision.execution(std::nullopt, requested, std::nullopt, "give_up_requested");
+            decision.execution(
+                std::nullopt,
+                requested ? std::optional(true) : std::nullopt,
+                std::nullopt,
+                "give_up_requested");
             if (!requested) {
                 LogWarn << "Sidecar recruit skip: give-up button unavailable";
             }
@@ -997,6 +1005,11 @@ void asst::RoguelikeRecruitTaskPlugin::select_oper(const battle::roguelike::Recr
         return;
     }
     m_config->status().opers[oper.name] = { .elite = oper.elite, .level = oper.level };
+    if (m_config->sidecar.enabled()) {
+        auto& observed = m_config->status().observed;
+        observed.pending_oper = oper.name;
+        observed.recruit_prompt.clear();
+    }
 }
 
 void asst::RoguelikeRecruitTaskPlugin::swipe_to_the_left_of_operlist(int loop_times)

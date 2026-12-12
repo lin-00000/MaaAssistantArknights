@@ -786,6 +786,9 @@ bool asst::RoguelikeStageEncounterTaskPlugin::click_analyzed_option(size_t index
     if (m_config->get_theme() == RoguelikeTheme::JieGarden) {
         Rect click_rect = Task.get("JieGarden@RoguelikeEncounter-ClickOption")->specific_rect;
         click_rect.y = m_option_y_in_view[index];
+        if (!m_option_sent.value_or(false)) {
+            m_option_sent.reset();
+        }
         return ctrler()->click(click_rect);
     }
 

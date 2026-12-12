@@ -25,7 +25,9 @@ json::value asst::AbstractRoguelikeTaskPlugin::sidecar_inventory() const
     const auto& status = m_config->status();
     json::value operators = json::object {};
     json::value elites = json::object {};
-    for (const auto& [name, oper] : status.opers) {
+    const bool track = m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.enabled();
+    const auto& roster = track ? status.observed.opers : status.opers;
+    for (const auto& [name, oper] : roster) {
         if (!name.empty()) {
             operators[name] = json::array {};
             if (oper.elite >= 0 && oper.elite <= 2) {
@@ -34,7 +36,7 @@ json::value asst::AbstractRoguelikeTaskPlugin::sidecar_inventory() const
         }
     }
     json::array items;
-    for (const auto& name : status.collections) {
+    for (const auto& name : track ? status.observed.collections : status.collections) {
         if (!name.empty()) {
             items.push_back(name);
         }

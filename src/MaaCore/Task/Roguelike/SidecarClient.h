@@ -60,12 +60,13 @@ public:
     std::future<std::optional<json::value>> request_battle_plan(json::value data, bool replan);
     void cancel_battle_plan();
 
-    void reset_run();
+    void reset_run(std::string reason = "restart_without_settlement");
+    void confirm_purchase(int paid);
     void configure(json::value start);
     void ensure_run_started(bool observed_start = false);
     void sync_observation(json::value state);
     void sync_run(json::value state, bool game_pass);
-    void observe_task(std::string_view task, bool recognized);
+    void observe_task(std::string_view task, bool recruited);
     void follow_click(const MacroDecision& decision, std::string scene, std::optional<size_t> actual, bool sent);
     MacroDecision decide_macro(
         std::string scene,
@@ -80,7 +81,6 @@ private:
     struct Worker;
     MacroDecision m_pending;
     std::string m_pending_scene;
-    bool m_confirm_prompt = false;
     bool m_abandoned = false;
     bool m_failed_battle = false;
     void end_observation(std::string reason);

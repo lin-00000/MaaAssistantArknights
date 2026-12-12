@@ -22,11 +22,10 @@ bool asst::RoguelikeResetTaskPlugin::verify(AsstMsg msg, const json::value& deta
     if (msg == AsstMsg::SubTaskCompleted) {
         if (m_config->sidecar.enabled() && task_view.starts_with("Roguelike@")) {
             const bool recognized = details.get("details", "result", "rect", json::array()).size() == 4;
-            if (recognized && task_view == "Roguelike@SquadConfirm" && !m_config->get_squad().empty()) {
-                m_config->sidecar.sync_observation(json::object { { "squad", m_config->get_squad() } });
+            if (recognized) {
+                task_view.remove_prefix(std::string_view("Roguelike@").size());
+                m_config->observe_transition(task_view);
             }
-            task_view.remove_prefix(std::string_view("Roguelike@").size());
-            m_config->sidecar.observe_task(task_view, recognized);
         }
         return false;
     }

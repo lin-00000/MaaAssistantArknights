@@ -8,6 +8,7 @@
 #include "Controller/Controller.h"
 #include "MaaUtils/NoWarningCV.hpp"
 #include "Task/ProcessTask.h"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/Logger.hpp"
 #include "Vision/Miscellaneous/PipelineAnalyzer.h"
 #include "Vision/MultiMatcher.h"
@@ -307,7 +308,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
                 const auto result = click_guarded_option(event, slot - 1, layout, choice.apply_by);
                 if (result == GuardedClick::Unconfirmed) {
                     choice.execution(
-                        m_option_sent ? std::optional(slot) : std::nullopt,
+                        m_option_sent.value_or(false) ? std::optional(slot) : std::nullopt,
                         m_option_sent,
                         std::nullopt,
                         "page_changed_or_selection_unconfirmed");
@@ -348,7 +349,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
     }
     if (!select_analyzed_option(native - 1)) {
         choice.execution(
-            m_option_sent ? std::optional(native) : std::nullopt,
+            m_option_sent.value_or(false) ? std::optional(native) : std::nullopt,
             m_option_sent,
             std::nullopt,
             "native_input_unconfirmed");
@@ -451,7 +452,11 @@ asst::RoguelikeStageEncounterTaskPlugin::GuardedClick asst::RoguelikeStageEncoun
     if (std::chrono::steady_clock::now() >= apply_by) {
         return GuardedClick::ExpiredBeforeInput;
     }
-    if (need_exit() || !ctrler()->click(rect)) {
+    if (need_exit()) {
+        return GuardedClick::Unconfirmed;
+    }
+    m_option_sent.reset();
+    if (!ctrler()->click(rect)) {
         return GuardedClick::Unconfirmed;
     }
     m_option_sent = true;
@@ -508,17 +513,26 @@ bool asst::RoguelikeStageEncounterTaskPlugin::route_continuation(const std::stri
 
 void asst::RoguelikeStageEncounterTaskPlugin::hold_continuation(std::string_view reason)
 {
-    m_branch_decision.successor(
-        m_continuation_task.empty() ? "unknown" : m_continuation_task,
-        false,
-        std::nullopt,
-        std::string(reason));
-    m_branch_decision = {};
     LogWarn << __FUNCTION__ << "Encounter continuation stopped" << reason;
     const auto frame = ctrler()->get_image();
-    if (!frame.empty()) {
-        save_img(frame, reason);
+    const auto suffix = "held-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    const bool saved = !frame.empty() &&
+                       utils::save_debug_image(frame, utils::path("debug/roguelike/encounter"), true, reason, suffix);
+    if (m_branch_decision.report) {
+        json::value receipt =
+            json::object { { "phase", "successor" },
+                           { "continued", false },
+                           { "recovered", false },
+                           { "page", m_continuation_task.empty() ? "unknown" : m_continuation_task },
+                           { "reason", std::string(reason) },
+                           { "failure_class",
+                             reason.ends_with("input_failed") ? "input" : "recognition_or_transition" } };
+        if (saved) {
+            receipt["screenshot_ref"] = "debug/roguelike/encounter/*_" + suffix + ".png";
+        }
+        m_branch_decision.report(std::move(receipt));
     }
+    m_branch_decision = {};
     auto info = basic_info_with_what("RoguelikeEncounterContinuation");
     info["details"] =
         json::object { { "outcome", "stopped" }, { "reason", std::string(reason) }, { "task", m_continuation_task } };
@@ -635,6 +649,7 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
                 !visible("JieGarden@Roguelike@EncounterHistoryRecruitConfirm") &&
                 !visible("JieGarden@Roguelike@EncounterHistoryRecruitSkip") &&
                 !visible("JieGarden@Roguelike@EncounterHistoryGiveUpConfirm")) {
+                m_config->observe_transition("HistoryRevealVerified");
                 if (need_exit() || !ctrler()->click(Rect { 1180, 15, 85, 60 })) {
                     hold_continuation("history_reveal_input_failed");
                 }

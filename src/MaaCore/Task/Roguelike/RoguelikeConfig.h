@@ -62,6 +62,27 @@ struct RoguelikeStartOper
     bool use_support = false;
 };
 
+// Native task heuristics update inventory on click. These fields only advance
+// after independent observations and are reset with each new exploration.
+struct RoguelikeObservedInventory
+{
+    struct Purchase
+    {
+        std::string item;
+        std::string label;
+        int price;
+        int balance;
+        bool prompt = false;
+    };
+
+    std::unordered_map<std::string, RoguelikeOper> opers;
+    std::vector<std::string> collections;
+    std::string pending_oper;
+    std::string recruit_prompt;
+    std::optional<Purchase> purchase;
+    bool squad_prompt = false;
+};
+
 struct RoguelikeStatus
 {
 public:
@@ -70,6 +91,7 @@ public:
     RoguelikeStatus& operator=(const RoguelikeStatus&) = default;
 
 public:
+    RoguelikeObservedInventory observed;
     int hope = 0;                                         // 当前希望
     int hp = 0;                                           // 当前生命值
     int floor = 0;                                        // 当前到达层数
@@ -124,6 +146,7 @@ public:
 
     bool verify_and_load_params(const json::value& params);
     SidecarClient sidecar;
+    void observe_transition(std::string_view task);
     void clear(); // 重置肉鸽局内数据
 
     const std::vector<std::string>& get_blackflow_start_animals() const { return m_blackflow_start_animals; }
