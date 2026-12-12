@@ -20,6 +20,12 @@ bool asst::RoguelikeResetTaskPlugin::verify(AsstMsg msg, const json::value& deta
         task_view.remove_prefix(roguelike_name.length());
     }
     if (msg == AsstMsg::SubTaskCompleted) {
+        // Initial vouchers inherit a separate task chain. Only normalize the known
+        // opening scope for observations; never reinterpret it as a new run.
+        constexpr std::string_view opening = "StartExplore@";
+        if (task_view.starts_with(opening)) {
+            task_view.remove_prefix(opening.size());
+        }
         if (m_config->sidecar.enabled() && task_view.starts_with("Roguelike@")) {
             const bool recognized = details.get("details", "result", "rect", json::array()).size() == 4;
             if (recognized) {
