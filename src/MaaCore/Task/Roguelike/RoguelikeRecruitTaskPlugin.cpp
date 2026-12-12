@@ -477,7 +477,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 
         Log.info(__FUNCTION__, "| Page", i, "oper list:", oper_names);
 
-        if (stop_swipe) {
+        // Keep the screen on the last observed page while the guarded decision is pending.
+        if (stop_swipe || (guarded && i + 1 == SwipeTimes)) {
             break;
         }
 
