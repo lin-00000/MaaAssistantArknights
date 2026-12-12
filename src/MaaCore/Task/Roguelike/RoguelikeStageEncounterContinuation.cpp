@@ -61,6 +61,15 @@ static bool history_or_candle_page(const cv::Mat& image, const std::string& hand
 {
     return handler == "CandleV1" ? candle_page(image) : history_page(image);
 }
+
+static bool bosky_map_visible(const cv::Mat& image)
+{
+    Matcher candle(image);
+    candle.set_task_info("JieGarden@Roguelike@ClickRemainingCandleFlame");
+    Matcher node(image);
+    node.set_task_info("JieGarden@Roguelike@Routing_BoskyPassage");
+    return candle.analyze() && node.analyze();
+}
 }
 
 void asst::RoguelikeStageEncounterTaskPlugin::reset_in_run_variables()
@@ -292,9 +301,24 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
                 }
             }
         }
-        PipelineAnalyzer map(image, {}, m_inst);
-        map.set_tasks(std::move(nodes));
-        if (image.empty() || !map.analyze()) {
+        auto map_visible = [&](const cv::Mat& frame) {
+            if (frame.empty()) {
+                return false;
+            }
+            Matcher tutorial(frame);
+            tutorial.set_task_info("JieGarden@Roguelike@EncounterContinuationMap");
+            if (!tutorial.analyze()) {
+                return false;
+            }
+            PipelineAnalyzer map(frame, {}, m_inst);
+            map.set_tasks(nodes);
+            return map.analyze().has_value() || jiegarden::bosky_map_visible(frame);
+        };
+        bool ready = map_visible(image);
+        for (int i = 0; !ready && i < 5 && sleep(250); ++i) {
+            ready = map_visible(ctrler()->get_image());
+        }
+        if (!ready) {
             hold_continuation("map_node_unconfirmed");
         }
         else {

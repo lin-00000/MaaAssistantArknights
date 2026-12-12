@@ -1,7 +1,5 @@
 #include "RoguelikeRecruitTaskPlugin.h"
 
-#include <tuple>
-
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
@@ -74,7 +72,8 @@ bool asst::RoguelikeRecruitTaskPlugin::stop_changed_recruit()
     info["details"]["reason"] = "offer_unconfirmed";
     callback(AsstMsg::SubTaskExtraInfo, info);
     m_task_ptr->set_enable(false);
-    return false;
+    // The containing task is held. Reporting completion here prevents plugin-level retries from sending stale input.
+    return true;
 }
 
 bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& details) const
@@ -264,7 +263,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     // 候选干员
     std::vector<RoguelikeRecruitInfo> recruit_list;
     const bool guarded = theme == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active();
-    std::unordered_set<std::string> scanned_names;
+    ScannedCards scanned_cards;
     bool scan_ended_on_unreadable_cards = false;
 
     // 干员名字的识别位置
@@ -306,7 +305,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         const auto& oper_list = analyzer.get_result();
         if (guarded) {
             for (const auto& card : oper_list) {
-                scanned_names.insert(card.name);
+                scanned_cards.emplace(card.name, card.elite, card.level);
             }
         }
         if (reserve_hope_for_monthly) {
@@ -594,7 +593,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay);
             }
             const auto& target = recruit_list[*choice];
-            return recruit_appointed_char(target.name, true, target.hope_cost, &scanned_names);
+            return recruit_appointed_char(target.name, true, target.hope_cost, &scanned_cards);
         }
         if (!choice) {
             // ChooseOper normally continues to the confirm button; explicitly open the native give-up dialog.
@@ -656,7 +655,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     const std::string& char_name,
     bool is_rtl,
     std::optional<int> expected_cost,
-    const std::unordered_set<std::string>* scanned_names)
+    const ScannedCards* scanned_cards)
 {
     LogTraceFunction;
     // 最大滑动次数
@@ -673,7 +672,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             return false;
         }
         auto image = ctrler()->get_image();
-        if (scanned_names && !recruit_page_visible(image)) {
+        if (scanned_cards && !recruit_page_visible(image)) {
             return stop_changed_recruit();
         }
         RoguelikeRecruitImageAnalyzer analyzer(image);
@@ -682,8 +681,9 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         // 只处理识别成功的情况，失败(无任何结果)时继续滑动
         if (analyzer.analyze()) {
             const auto& chars = analyzer.get_result();
-            if (scanned_names &&
-                std::ranges::any_of(chars, [&](const auto& card) { return !scanned_names->contains(card.name); })) {
+            if (scanned_cards && std::ranges::any_of(chars, [&](const auto& card) {
+                    return !scanned_cards->contains({ card.name, card.elite, card.level });
+                })) {
                 return stop_changed_recruit();
             }
             max_oper_x = std::ranges::max(chars | std::views::transform([&](const auto& x) { return x.rect.x; }));
@@ -704,7 +704,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                     const int hope = sidecar_state(image, true).get("hud", "hope", -1);
                     if (current_cost != expected_cost || (*expected_cost > 0 && *expected_cost > hope)) {
                         LogWarn << __FUNCTION__ << "Recruit cost or hope changed before selection" << char_name;
-                        return scanned_names ? stop_changed_recruit() : false;
+                        return scanned_cards ? stop_changed_recruit() : false;
                     }
                 }
                 // !get_run_for_collectible() 即当前没有在烧开水/水已经烧好了
@@ -747,7 +747,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                 pre_oper_names = std::move(oper_names);
             }
         }
-        else if (scanned_names) {
+        else if (scanned_cards) {
             return stop_changed_recruit();
         }
 
@@ -761,7 +761,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay);
     }
     Log.info(__FUNCTION__, "| Cannot find oper `" + char_name + "`");
-    if (scanned_names) {
+    if (scanned_cards) {
         return stop_changed_recruit();
     }
     swipe_to_the_left_of_operlist(i + 1);

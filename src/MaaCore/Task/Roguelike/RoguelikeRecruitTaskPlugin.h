@@ -1,4 +1,7 @@
 #pragma once
+#include <set>
+#include <tuple>
+
 #include "AbstractRoguelikeTaskPlugin.h"
 #include "Common/AsstBattleDef.h"
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
@@ -33,6 +36,7 @@ protected:
     void slowly_swipe(bool to_left, int swipe_dist = 500);
 
 private:
+    using ScannedCards = std::set<std::tuple<std::string, int, int>>;
     // 尝试招募指定助战干员
     bool recruit_support_char(const std::string& name, const int max_refresh);
     // 招募指定的自有干员
@@ -49,7 +53,7 @@ private:
         const std::string& char_name,
         bool is_rtl = false,
         std::optional<int> expected_cost = std::nullopt,
-        const std::unordered_set<std::string>* scanned_names = nullptr);
+        const ScannedCards* scanned_cards = nullptr);
     static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
     bool stop_changed_recruit();
     // 选择干员

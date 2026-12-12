@@ -345,15 +345,12 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
                 names.set_task_info("RoguelikeTraderShoppingOcr");
                 const auto labels = names.analyze();
                 const auto& item = offer.label.item;
-                // The shop animates text by a few pixels. Bound both corners so a different slot cannot qualify.
-                auto same_location = [](const Rect& original, const Rect& fresh) {
-                    constexpr int margin = 12;
-                    return std::abs(original.x - fresh.x) <= margin && std::abs(original.y - fresh.y) <= margin &&
-                           std::abs(original.x + original.width - fresh.x - fresh.width) <= margin &&
-                           std::abs(original.y + original.height - fresh.y - fresh.height) <= margin;
-                };
                 const auto same_item = [&](const auto& entry) {
-                    return entry.text == item.text && same_location(item.rect, entry.rect);
+                    // OCR can expand a name box during the shop animation. Require most of both
+                    // boxes to overlap and verify the independent currency anchor below.
+                    const auto overlap = make_rect<cv::Rect>(entry.rect) & make_rect<cv::Rect>(item.rect);
+                    return entry.text == item.text &&
+                           overlap.area() * 100 >= std::max(item.rect.area(), entry.rect.area()) * 60;
                 };
                 if (!labels || std::ranges::count_if(*labels, same_item) != 1) {
                     LogWarn << __FUNCTION__ << "Shop offer changed before purchase";
@@ -364,7 +361,8 @@ bool asst::RoguelikeShoppingTaskPlugin::buy_once()
                 currency.set_task_info("RoguelikeTraderShopping");
                 currency.set_roi(purchase_rect.move({ -20, 130, 200, 80 }));
                 const auto match = currency.analyze();
-                if (!match || !same_location(offer.label.currency_icon, match->rect)) {
+                if (!match || std::abs(offer.label.currency_icon.x - match->rect.x) > 12 ||
+                    std::abs(offer.label.currency_icon.y - match->rect.y) > 12) {
                     return false;
                 }
                 const auto price = sidecar_number(current, match->rect.move({ match->rect.width, -5, 47, 39 }));
