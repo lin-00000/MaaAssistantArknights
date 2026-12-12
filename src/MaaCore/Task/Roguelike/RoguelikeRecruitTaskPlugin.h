@@ -34,7 +34,7 @@ protected:
     // 滑动到干员列表的最左侧
     void swipe_to_the_left_of_operlist(int loop_times = 2);
     // 缓慢向干员列表的左侧/右侧滑动
-    void slowly_swipe(bool to_left, int swipe_dist = 500);
+    void slowly_swipe(bool to_left, int swipe_dist = 500, bool alternate_anchor = false);
 
 private:
     using ScannedCards = std::set<std::tuple<std::string, int, int>>;
@@ -63,7 +63,8 @@ private:
         std::optional<int> expected_cost = std::nullopt,
         const ScannedCards* scanned_cards = nullptr,
         const RecruitOverride* proposal = nullptr,
-        bool reverse_on_miss = false);
+        bool reverse_on_miss = false,
+        bool first_page_target = false);
     static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
     bool settle_recruit_scroll(cv::Mat& image);
     bool stop_changed_recruit();

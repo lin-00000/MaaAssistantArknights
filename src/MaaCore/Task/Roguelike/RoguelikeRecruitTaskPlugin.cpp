@@ -683,7 +683,9 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 true,
                 target.hope_cost,
                 &scanned_cards,
-                target.name == selected_oper->name ? nullptr : &proposal));
+                target.name == selected_oper->name ? nullptr : &proposal,
+                false,
+                target.page_index == 0 && i >= 2));
         }
         if (!choice) {
             // ChooseOper normally continues to the confirm button; explicitly open the native give-up dialog.
@@ -753,12 +755,12 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     std::optional<int> expected_cost,
     const ScannedCards* scanned_cards,
     const RecruitOverride* proposal,
-    bool reverse_on_miss)
+    bool reverse_on_miss,
+    bool first_page_target)
 {
     LogTraceFunction;
     const int scan_limit = Task.get("RoguelikeRecruitSwipeMaxTime")->max_times;
-    // The forward scan can reveal two four-card columns per swipe. Returning can move only
-    // one column at a time. Budget one observation per scanned column plus the starting view.
+    // A return swipe can move only one column. Keep the same bound even on fast returns.
     const int max_views =
         scanned_cards ? std::max(scan_limit, static_cast<int>((scanned_cards->size() + 3) / 4) + 1) : scan_limit;
     std::unordered_set<std::string> pre_oper_names;
@@ -781,6 +783,11 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         return recruit_appointed_char(native.name, is_rtl, native.hope_cost, scanned_cards, nullptr, true);
     };
 
+    bool guarded_pc_return = false;
+#ifdef _WIN32
+    guarded_pc_return = scanned_cards && is_rtl && ctrler()->get_controller_type() == ControllerType::Win32 &&
+                        ControlFeat::support(ctrler()->support_features(), ControlFeat::PRECISE_SWIPE);
+#endif
     for (; i != max_views; ++i) {
         if (need_exit()) {
             return false;
@@ -876,7 +883,14 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             break;
         }
         if (is_rtl) {
-            slowly_swipe(true);
+            // Only a known first-page target permits a longer stride towards the left boundary.
+            // On a repeated view, change the drag origin without resetting the three-view stop.
+            const bool alternate = guarded_pc_return && has_been_same;
+            const int distance = guarded_pc_return && first_page_target ? 760 : 500;
+            if (guarded_pc_return) {
+                LogTrace << "Guarded PC recruit return" << distance << alternate;
+            }
+            slowly_swipe(true, distance, alternate);
         }
         else {
             slowly_swipe(false, max_oper_x - 200);
@@ -1030,7 +1044,7 @@ void asst::RoguelikeRecruitTaskPlugin::swipe_to_the_left_of_operlist(int loop_ti
     ProcessTask(*this, { "SleepAfterOperListQuickSwipe" }).run();
 }
 
-void asst::RoguelikeRecruitTaskPlugin::slowly_swipe(bool to_left, int swipe_dist)
+void asst::RoguelikeRecruitTaskPlugin::slowly_swipe(bool to_left, int swipe_dist, bool alternate_anchor)
 {
     std::string swipe_task_name =
         to_left ? "RoguelikeRecruitOperListSlowlySwipeToTheLeft" : "RoguelikeRecruitOperListSlowlySwipeToTheRight";
@@ -1045,7 +1059,12 @@ void asst::RoguelikeRecruitTaskPlugin::slowly_swipe(bool to_left, int swipe_dist
         swipe_dist = -swipe_dist;
     }
     auto swipe_task = Task.get(swipe_task_name);
-    const Rect& StartPoint = swipe_task->specific_rect;
+    Rect StartPoint = swipe_task->specific_rect;
+    if (alternate_anchor) {
+        // Stay inside the card area and off the gap between rows two and three.
+        StartPoint.x -= 72;
+        StartPoint.y -= 44;
+    }
     ctrler()->swipe(
         StartPoint,
         { StartPoint.x + swipe_dist - StartPoint.width, StartPoint.y, StartPoint.width, StartPoint.height },
