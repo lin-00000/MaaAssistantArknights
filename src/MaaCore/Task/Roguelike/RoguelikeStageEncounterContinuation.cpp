@@ -39,7 +39,8 @@ static bool matches_branch(const RoguelikeStageEncounterConfig::RoguelikeEvent& 
     return (event.name == "烛堂" && event.continuation_option == "借用司岁台库存" &&
             event.continuation_handler == "CandleV1") ||
            (event.name == "百氏之乱" && event.continuation_option == "改换历史" &&
-            event.continuation_handler == "HistoryV1");
+            event.continuation_handler == "HistoryV2" && Task.get("JieGarden@Roguelike@EncounterHistoryV2") &&
+            Task.get("JieGarden@Roguelike@EncounterContinuationHistoryReveal"));
 }
 
 static bool history_page(const cv::Mat& image)
@@ -47,6 +48,53 @@ static bool history_page(const cv::Mat& image)
     return text_rect(image, { 140, 482, 110, 45 }, "百氏之乱") &&
            text_rect(image, { 820, 330, 460, 125 }, "招募一名随机职业的干员") &&
            text_rect(image, { 820, 230, 460, 120 }, "稍作努力");
+}
+
+// The nameplate slides independently of the rarity stars. Its square class badge stays
+// on the same baseline. A moving particle or a white patch alone is not a reveal.
+static std::optional<int> history_reveal_badge(const cv::Mat& image)
+{
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
+        return std::nullopt;
+    }
+    cv::Mat white;
+    cv::inRange(image, cv::Scalar::all(235), cv::Scalar::all(255), white);
+    static const cv::Mat star = [] {
+        cv::Mat mask(93, 96, CV_8U, cv::Scalar(0));
+        const std::vector<cv::Point> points { { 0, 22 },  { 38, 30 }, { 55, 0 },  { 57, 36 }, { 95, 44 },
+                                              { 59, 56 }, { 62, 92 }, { 40, 65 }, { 4, 80 },  { 26, 49 } };
+        cv::fillPoly(mask, std::vector<std::vector<cv::Point>> { points }, cv::Scalar(255));
+        return mask;
+    }();
+    cv::Mat scores;
+    cv::matchTemplate(white(cv::Rect(0, 394, 1280, 105)), star, scores, cv::TM_CCOEFF_NORMED);
+    double score = 0;
+    cv::Point best;
+    cv::minMaxLoc(scores, nullptr, &score, nullptr, &best);
+    if (score < 0.76) {
+        return std::nullopt;
+    }
+    cv::Mat dark;
+    cv::inRange(image(cv::Rect(0, 500, 1280, 65)), cv::Scalar::all(0), cv::Scalar::all(48), dark);
+    int badge = -1;
+    int most_dark = 0;
+    for (int x = std::max(200, best.x - 570); x <= std::min(1080, best.x + 220); x += 2) {
+        const int black = cv::countNonZero(dark(cv::Rect(x, 0, 66, 65)));
+        if (black < 2600 || black <= most_dark) {
+            continue;
+        }
+        const int emblem = cv::countNonZero(white(cv::Rect(x, 500, 66, 65)));
+        const int label = cv::countNonZero(white(cv::Rect(x + 68, 497, 130, 67)));
+        if (emblem >= 120 && emblem <= 1550 && label >= 850 && label <= 5900) {
+            badge = x;
+            most_dark = black;
+        }
+    }
+    if (badge < 0) {
+        return std::nullopt;
+    }
+    LogInfo << "History recruit reveal" << score << best.x << badge;
+    return badge;
 }
 
 static Rect branch_title_roi(const std::string& handler)
@@ -396,7 +444,7 @@ asst::RoguelikeStageEncounterTaskPlugin::GuardedClick asst::RoguelikeStageEncoun
 bool asst::RoguelikeStageEncounterTaskPlugin::resume_visible_continuation(const cv::Mat& image, bool title_unknown)
 {
     if (title_unknown ? jiegarden::candle_page(image) : jiegarden::history_page(image)) {
-        route_continuation(title_unknown ? "CandleV1" : "HistoryV1");
+        route_continuation(title_unknown ? "CandleV1" : "HistoryV2");
         return true;
     }
     return false;
@@ -471,6 +519,42 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
         if (!action || !jiegarden::history_page(image) || need_exit() || !ctrler()->click(*action)) {
             hold_continuation("history_reward_page_unconfirmed");
         }
+    }
+    else if (m_continuation_task.ends_with("HistoryReveal")) {
+        // No generic RecruitWithoutButton fallback. The next edges contain only the
+        // epilogue and map, so a missed click cannot repeat on another screen.
+        std::optional<int> previous;
+        for (int i = 0; i < 10 && !need_exit(); ++i) {
+            if (i && !sleep(250)) {
+                break;
+            }
+            const auto frame = i ? ctrler()->get_image() : image;
+            if (frame.empty()) {
+                previous.reset();
+                continue;
+            }
+            auto visible = [&](const char* name) {
+                Matcher matcher(frame);
+                matcher.set_task_info(name);
+                return matcher.analyze().has_value();
+            };
+            if (visible("JieGarden@Roguelike@EncounterResultClose") ||
+                visible("JieGarden@Roguelike@EncounterContinuationMap")) {
+                return true;
+            }
+            const auto badge = jiegarden::history_reveal_badge(frame);
+            if (badge && previous && std::abs(*badge - *previous) <= 20 &&
+                !visible("JieGarden@Roguelike@EncounterHistoryRecruitConfirm") &&
+                !visible("JieGarden@Roguelike@EncounterHistoryRecruitSkip") &&
+                !visible("JieGarden@Roguelike@EncounterHistoryGiveUpConfirm")) {
+                if (need_exit() || !ctrler()->click(Rect { 1180, 15, 85, 60 })) {
+                    hold_continuation("history_reveal_input_failed");
+                }
+                return true;
+            }
+            previous = badge;
+        }
+        hold_continuation("history_reveal_unconfirmed");
     }
     else if (m_continuation_task.ends_with("Map")) {
         std::vector<std::string> nodes;

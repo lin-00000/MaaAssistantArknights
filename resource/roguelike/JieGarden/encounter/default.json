@@ -321,7 +321,7 @@
             "name": "百氏之乱",
             "continuation": {
                 "option": "改换历史",
-                "handler": "HistoryV1",
+                "handler": "HistoryV2",
                 "verified_layouts": [["+改换历史", "+离去"]]
             },
             "option_num": 2,
