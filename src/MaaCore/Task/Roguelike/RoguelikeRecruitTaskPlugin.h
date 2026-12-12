@@ -48,7 +48,10 @@ private:
     bool recruit_appointed_char(
         const std::string& char_name,
         bool is_rtl = false,
-        std::optional<int> expected_cost = std::nullopt);
+        std::optional<int> expected_cost = std::nullopt,
+        const std::unordered_set<std::string>* scanned_names = nullptr);
+    static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
+    bool stop_changed_recruit();
     // 选择干员
     void select_oper(const battle::roguelike::Recruitment& oper);
     // 保留月度干员晋升希望时，是否允许本次招募

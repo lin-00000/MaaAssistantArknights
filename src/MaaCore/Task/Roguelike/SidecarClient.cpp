@@ -497,6 +497,9 @@ std::optional<size_t> SidecarClient::decide_macro(
             return;
         }
         const auto action = reply->get("action", std::string());
+        LogInfo << "Sidecar macro reply" << run->id << request_id << scene << action << "source"
+                << reply->get("source", std::string()) << "reason" << reply->get("fallback_reason", std::string())
+                << "run_calls" << reply->get("ai_calls", -1);
         if (action == "USE_NATIVE" && !reply->contains("candidate_id")) {
             LogInfo << "Sidecar use native" << run->id << request_id << scene << fallback;
         }
