@@ -203,6 +203,7 @@ static bool bosky_map_visible(const cv::Mat& image)
 void asst::RoguelikeStageEncounterTaskPlugin::reset_in_run_variables()
 {
     m_direct_candle = false;
+    m_waiting_for_node = false;
     m_continuation_task.clear();
     m_pending_override.clear();
 }
@@ -242,7 +243,7 @@ std::optional<asst::RoguelikeStageEncounterTaskPlugin::SelectedOption>
     const auto version = Task.get("JieGarden@Roguelike@EncounterResourcesV1");
     const bool has_handler =
         jiegarden::matches_branch(event) && version && version->special_params == std::vector<int> { 1 };
-    // A changed selection owns this marker until its recognized map successor. A failed or interrupted
+    // A changed selection owns this marker through entry into the next node. A failed or interrupted
     // run leaves the same resource/handler version closed to future overrides, including after restart.
     const auto marker = has_handler ? UserDir.get() / utils::path("cache/maa-ai/encounters/JieGarden/resources-1") /
                                           utils::path(handler)
@@ -472,8 +473,24 @@ void asst::RoguelikeStageEncounterTaskPlugin::hold_continuation(std::string_view
         json::object { { "outcome", "stopped" }, { "reason", std::string(reason) }, { "task", m_continuation_task } };
     callback(AsstMsg::SubTaskExtraInfo, info);
     // Keep the durable marker. A later, unrelated native success must not clear it.
+    m_waiting_for_node = false;
     m_pending_override.clear();
     m_task_ptr->set_enable(false);
+}
+
+void asst::RoguelikeStageEncounterTaskPlugin::finish_map_transition()
+{
+    m_waiting_for_node = false;
+    std::error_code error;
+    std::filesystem::remove(m_pending_override, error);
+    if (error) {
+        LogWarn << __FUNCTION__ << "Unable to clear completed continuation marker" << error.message();
+    }
+    m_pending_override.clear();
+    auto info = basic_info_with_what("RoguelikeEncounterSuccessor");
+    info["details"] = json::object { { "task", m_continuation_task } };
+    m_continuation_task.clear();
+    callback(AsstMsg::SubTaskExtraInfo, info);
 }
 
 bool asst::RoguelikeStageEncounterTaskPlugin::select_candle_bearer(const cv::Mat& image)
@@ -625,14 +642,7 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
             hold_continuation(bosky_seen ? "bosky_strategy_unconfirmed" : "map_node_unconfirmed");
         }
         else {
-            if (!m_pending_override.empty()) {
-                std::error_code error;
-                std::filesystem::remove(m_pending_override, error);
-                if (error) {
-                    LogWarn << __FUNCTION__ << "Unable to clear completed continuation marker" << error.message();
-                }
-                m_pending_override.clear();
-            }
+            m_waiting_for_node = !m_pending_override.empty();
             auto info = basic_info_with_what("RoguelikeEncounterContinuation");
             info["details"] = json::object { { "outcome", "map_ready" } };
             callback(AsstMsg::SubTaskExtraInfo, info);

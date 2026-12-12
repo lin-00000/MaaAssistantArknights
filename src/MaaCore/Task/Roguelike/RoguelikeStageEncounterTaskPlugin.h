@@ -94,8 +94,10 @@ private:
     bool handle_continuation_page();
     bool select_candle_bearer(const cv::Mat& image);
     void hold_continuation(std::string_view reason);
+    void finish_map_transition();
     mutable std::string m_continuation_task;
     std::filesystem::path m_pending_override;
+    bool m_waiting_for_node = false;
 
     bool select_analyzed_option(size_t index);
     bool click_analyzed_option(size_t index);

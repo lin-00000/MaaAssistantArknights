@@ -38,7 +38,8 @@ constexpr std::string_view EncounterLoadingCompletedTask = "Roguelike@StageEncou
 bool asst::RoguelikeStageEncounterTaskPlugin::verify(AsstMsg msg, const json::value& details) const
 {
     // 安全屋，掷骰子之类的带选项的也都是视为不期而遇了
-    if (msg != AsstMsg::SubTaskStart || details.get("subtask", std::string()) != "ProcessTask") {
+    if ((msg != AsstMsg::SubTaskStart && !(m_waiting_for_node && msg == AsstMsg::SubTaskCompleted)) ||
+        details.get("subtask", std::string()) != "ProcessTask") {
         return false;
     }
 
@@ -51,6 +52,24 @@ bool asst::RoguelikeStageEncounterTaskPlugin::verify(AsstMsg msg, const json::va
     std::string_view task_view = task;
     if (task_view.starts_with(roguelike_name)) {
         task_view.remove_prefix(roguelike_name.length());
+    }
+    if (m_waiting_for_node) {
+        // Stages is a dispatcher. Only a recognized entry or floor transition completes this hop.
+        if (msg == AsstMsg::SubTaskCompleted) {
+            if (((task_view.starts_with("Roguelike@Stage") && task_view.ends_with("Enter")) ||
+                 task_view == "Roguelike@NextLevel") &&
+                details.get("details", "result", "rect", json::array()).size() == 4) {
+                m_continuation_task = task_view;
+                return true;
+            }
+            return false;
+        }
+        // ProcessTask checks enable immediately after SubTaskStart, before executing the click.
+        if (task_view.starts_with("Roguelike@ExitThenAbandon") || task_view == "Roguelike@Abandon" ||
+            task_view == "Roguelike@AbandonConfirm") {
+            m_continuation_task = task_view;
+            return true;
+        }
     }
     if (m_config->get_theme() == RoguelikeTheme::JieGarden &&
         task_view.starts_with("Roguelike@EncounterContinuation")) {
@@ -70,6 +89,15 @@ bool asst::RoguelikeStageEncounterTaskPlugin::_run()
 {
     LogTraceFunction;
 
+    if (m_waiting_for_node) {
+        if (m_continuation_task.ends_with("Enter") || m_continuation_task == "Roguelike@NextLevel") {
+            finish_map_transition();
+        }
+        else {
+            hold_continuation("map_successor_unconfirmed");
+        }
+        return true;
+    }
     if (!m_continuation_task.empty()) {
         return handle_continuation_page();
     }
