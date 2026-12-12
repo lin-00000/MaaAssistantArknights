@@ -322,7 +322,7 @@
             "continuation": {
                 "option": "改换历史",
                 "handler": "HistoryV1",
-                "verified_layouts": []
+                "verified_layouts": [["+改换历史", "+离去"]]
             },
             "option_num": 2,
             "choose": 2
