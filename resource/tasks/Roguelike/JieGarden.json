@@ -616,6 +616,7 @@
     },
     "JieGarden@Roguelike@EncounterContinuationHistoryClose": {
         "baseTask": "JieGarden@Roguelike@EncounterResultClose",
+        "template": "JieGarden@Roguelike@CloseEvent.png",
         "action": "DoNothing",
         "postDelay": 500,
         "next": ["JieGarden@Roguelike@EncounterContinuationMap"],
