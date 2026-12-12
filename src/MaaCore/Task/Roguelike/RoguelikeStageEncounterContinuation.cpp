@@ -559,6 +559,10 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
     else if (m_continuation_task.ends_with("Map")) {
         std::vector<std::string> nodes;
         const auto stages = Task.get("JieGarden@Roguelike@Stages");
+        if (!stages) {
+            hold_continuation("map_stages_missing");
+            return true;
+        }
         for (const auto& task : stages->next) {
             if ((task.starts_with("JieGarden@Roguelike@Stage") &&
                  task.find('@', std::string_view("JieGarden@Roguelike@").size()) == std::string::npos) ||
@@ -569,7 +573,8 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
                 }
             }
         }
-        auto map_visible = [&](const cv::Mat& frame) {
+        bool bosky_seen = false;
+        auto map_ready = [&](const cv::Mat& frame) {
             if (frame.empty()) {
                 return false;
             }
@@ -578,16 +583,46 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
             if (!tutorial.analyze()) {
                 return false;
             }
+            if (jiegarden::bosky_map_visible(frame)) {
+                // A resumed run can still have the main map's Stages. Re-read the active
+                // mode's rule on this same frame before allowing any route or exit click.
+                bosky_seen = true;
+                PipelineAnalyzer strategy(frame, {}, m_inst);
+                strategy.set_tasks({ "JieGarden@Roguelike@StrategyChange" });
+                const auto result = strategy.analyze();
+                const auto* rule = result ? std::get_if<OCRer::Result>(&result->result) : nullptr;
+                if (!rule || (rule->text != "_boskyPassageDefault" && rule->text != "_leaveBoskyPassage")) {
+                    return false;
+                }
+                const std::string name = "JieGarden@Roguelike@Stages";
+                const auto target = Task.get(name + rule->text);
+                const auto route = rule->text == "_boskyPassageDefault"
+                                       ? "JieGarden@Roguelike@Routing_BoskyPassage"
+                                       : "JieGarden@Roguelike@ClickRemainingCandleFlame";
+                if (!target || std::ranges::find(target->next, route) == target->next.end()) {
+                    return false;
+                }
+                const auto current = Task.get(name);
+                if (!current || current->next != target->next) {
+                    Log.info(__FUNCTION__, "Restoring JieGarden map strategy", rule->text);
+                    Task.set_task_base(name, name + rule->text);
+                }
+                const auto effective = Task.get(name);
+                return effective && effective->next == target->next;
+            }
+            if (bosky_seen || nodes.empty()) {
+                return false;
+            }
             PipelineAnalyzer map(frame, {}, m_inst);
             map.set_tasks(nodes);
-            return map.analyze().has_value() || jiegarden::bosky_map_visible(frame);
+            return map.analyze().has_value();
         };
-        bool ready = map_visible(image);
+        bool ready = map_ready(image);
         for (int i = 0; !ready && i < 5 && sleep(250); ++i) {
-            ready = map_visible(ctrler()->get_image());
+            ready = map_ready(ctrler()->get_image());
         }
         if (!ready) {
-            hold_continuation("map_node_unconfirmed");
+            hold_continuation(bosky_seen ? "bosky_strategy_unconfirmed" : "map_node_unconfirmed");
         }
         else {
             if (!m_pending_override.empty()) {
