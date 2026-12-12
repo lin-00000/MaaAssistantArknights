@@ -135,6 +135,7 @@ void SidecarClient::confirm_purchase(int paid)
 #include <future>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
@@ -320,11 +321,17 @@ struct FactOutbox
                 throw std::runtime_error("invalid directory");
             }
             value.resize(length);
-            const auto configured = utils::path(value);
-            if (!configured.is_absolute() || value.starts_with(L"\\\\")) {
+            auto configured = utils::path(value);
+            configured.make_preferred();
+            if (!configured.is_absolute() || configured.root_name().native().size() != 2 ||
+                configured.root_name().native()[1] != L':' ||
+                GetDriveTypeW(configured.root_path().c_str()) != DRIVE_FIXED) {
                 throw std::runtime_error("expected local absolute path");
             }
             const auto target = std::filesystem::weakly_canonical(configured);
+            if (target.root_name().native().size() != 2 || GetDriveTypeW(target.root_path().c_str()) != DRIVE_FIXED) {
+                throw std::runtime_error("storage resolved outside local fixed disk");
+            }
             for (auto parent = target;; parent = parent.parent_path()) {
                 if (std::filesystem::exists(parent / utils::path("MaaCore.dll")) ||
                     std::filesystem::exists(parent / utils::path("MAA.exe"))) {
@@ -417,7 +424,7 @@ struct FactOutbox
     void recover(
         unsigned short port,
         const std::string& before,
-        const std::string& deferred,
+        const std::set<std::string>& deferred,
         const std::atomic_bool& stop) const
     {
         if (root.empty()) {
@@ -426,7 +433,8 @@ struct FactOutbox
         std::vector<Path> pending;
         for (const auto& entry : std::filesystem::directory_iterator(root)) {
             const auto name = utils::path_to_utf8_string(entry.path().filename());
-            if (name.size() == 58 && (name.substr(0, 16) < before.substr(0, 16) || name.starts_with(deferred + "-")) &&
+            if (name.size() == 58 &&
+                (name.substr(0, 16) < before.substr(0, 16) || deferred.contains(name.substr(0, 32))) &&
                 name[32] == '-' && name.ends_with(".json") && name.find_first_not_of("0123456789abcdef") == 32 &&
                 name.find_first_not_of("0123456789", 33) == 53 && !entry.is_symlink() && entry.is_regular_file()) {
                 pending.emplace_back(entry.path());
@@ -512,7 +520,7 @@ struct SidecarClient::Worker
     std::thread writer;
     std::thread replay;
     std::string recover_before;
-    std::string deferred_id;
+    std::set<std::string> deferred_ids;
     std::thread thread;
     std::thread shadow_thread;
 
@@ -622,7 +630,7 @@ struct SidecarClient::Worker
                 return;
             }
             const auto before = recover_before;
-            const auto deferred = deferred_id;
+            const auto deferred = deferred_ids;
             lock.unlock();
             try {
                 outbox.recover(port, before, deferred, stopping);
@@ -706,9 +714,14 @@ struct SidecarClient::Worker
                     std::lock_guard lock(mutex);
                     if (opening) {
                         recover_before = run->id;
+                        // Older runs are now covered by the timestamp fence. Keep all
+                        // newer rejected runs, including any with no queued start.
+                        std::erase_if(deferred_ids, [this](const std::string& id) {
+                            return id.substr(0, 16) < recover_before.substr(0, 16);
+                        });
                     }
                     if (!ok) {
-                        deferred_id = run->id;
+                        deferred_ids.emplace(run->id);
                     }
                 }
                 if (opening) {
@@ -718,6 +731,12 @@ struct SidecarClient::Worker
             });
         if (!queued) {
             run->defer(number);
+            // The writer still persists this fact. A rejected terminal may be the
+            // last message on this handle, so no later network job can arm replay.
+            {
+                std::lock_guard lock(mutex);
+                deferred_ids.emplace(run->id);
+            }
             if (opening) {
                 run->initialized = true;
             }
