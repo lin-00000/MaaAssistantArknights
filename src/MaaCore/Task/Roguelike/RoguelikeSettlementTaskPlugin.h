@@ -18,5 +18,6 @@ private:
     void save_img(const cv::Mat& image, const std::filesystem::path& path, std::string name);
 
     mutable bool m_game_pass = false;
+    mutable bool m_direct_battle_failure = false;
 };
 } // namespace asst

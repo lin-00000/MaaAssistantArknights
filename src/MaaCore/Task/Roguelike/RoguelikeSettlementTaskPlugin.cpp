@@ -23,10 +23,19 @@ bool asst::RoguelikeSettlementTaskPlugin::verify(AsstMsg msg, const json::value&
                                    mode == RoguelikeMode::BlackFlowStartRun;
     if (task_name.ends_with("Roguelike@GamePass")) {
         m_game_pass = true;
+        m_direct_battle_failure = false;
         return report_settlement || m_config->sidecar.enabled();
     }
     else if (task_name.ends_with("Roguelike@MissionFailedFlag2")) {
         m_game_pass = false;
+        // A fast defeat can skip MissionFailedFlag. The same settlement page also occurs
+        // on other routes, so require the immediate battle predecessor and the actual match.
+        m_direct_battle_failure =
+            m_config->get_theme() == RoguelikeTheme::JieGarden &&
+            task_name == "JieGarden@Roguelike@MissionFailedFlag2" &&
+            details.get("pre_task", "") == "JieGarden@Roguelike@StartActionReCheck" &&
+            details.get("details", "algorithm", "") == "MatchTemplate" &&
+            details.get("details", "result", "template", "") == "JieGarden@Roguelike@MissionFailedFlag2.png";
         return report_settlement || m_config->sidecar.enabled();
     }
     else {
@@ -37,7 +46,7 @@ bool asst::RoguelikeSettlementTaskPlugin::verify(AsstMsg msg, const json::value&
 bool asst::RoguelikeSettlementTaskPlugin::_run()
 {
     LogTraceFunction;
-    const auto sync_settlement = [&](std::string reason, const json::value& details) {
+    const auto sync_settlement = [&](std::string reason, const json::value& details, bool direct_failure = false) {
         if (!m_config->sidecar.enabled()) {
             return;
         }
@@ -68,7 +77,7 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
             state["floor"] = floor;
         }
         state["settlement"] = std::move(result);
-        m_config->sidecar.sync_run(std::move(state), m_game_pass);
+        m_config->sidecar.sync_run(std::move(state), m_game_pass, direct_failure);
         m_config->sidecar.reset_run();
     };
     const auto mode = m_config->get_mode();
@@ -138,7 +147,7 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
     }
     get_settlement_info(json_msg, image);
     if (m_config->sidecar.enabled()) {
-        sync_settlement("statistics_observed", json_msg.at("details"));
+        sync_settlement("statistics_observed", json_msg.at("details"), m_direct_battle_failure);
     }
     callback(AsstMsg::SubTaskExtraInfo, json_msg);
     return true;

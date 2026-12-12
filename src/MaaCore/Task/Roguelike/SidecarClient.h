@@ -65,7 +65,7 @@ public:
     void configure(json::value start);
     void ensure_run_started(bool observed_start = false);
     void sync_observation(json::value state);
-    void sync_run(json::value state, bool game_pass);
+    void sync_run(json::value state, bool game_pass, bool direct_battle_failure);
     void observe_task(std::string_view task, bool recruited);
     void follow_click(const MacroDecision& decision, std::string scene, std::optional<size_t> actual, bool sent);
     MacroDecision decide_macro(

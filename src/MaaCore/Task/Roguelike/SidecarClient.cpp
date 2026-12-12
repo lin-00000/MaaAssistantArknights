@@ -923,7 +923,7 @@ static bool sidecar_sync(
     return true;
 }
 
-void SidecarClient::sync_run(json::value state, bool game_pass)
+void SidecarClient::sync_run(json::value state, bool game_pass, bool direct_battle_failure)
 {
     if (!m_worker) {
         return;
@@ -932,10 +932,10 @@ void SidecarClient::sync_run(json::value state, bool game_pass)
     const auto run = m_worker->current;
     const auto now = std::chrono::steady_clock::now();
     state["battle_result"] = json::object { { "game_pass", game_pass } };
-    state["settlement"]["terminal"] = game_pass         ? "game_pass"
-                                      : m_abandoned     ? "abandoned"
-                                      : m_failed_battle ? "battle_failed"
-                                                        : "unknown";
+    state["settlement"]["terminal"] = game_pass                                    ? "game_pass"
+                                      : m_abandoned                                ? "abandoned"
+                                      : (m_failed_battle || direct_battle_failure) ? "battle_failed"
+                                                                                   : "unknown";
     state["settlement"]["elapsed_ms"] =
         run && run->started
             ? json::value(std::chrono::duration_cast<std::chrono::milliseconds>(now - *run->started).count())
@@ -1232,7 +1232,7 @@ void SidecarClient::sync_observation(json::value)
 {
 }
 
-void SidecarClient::sync_run(json::value, bool)
+void SidecarClient::sync_run(json::value, bool, bool)
 {
 }
 
