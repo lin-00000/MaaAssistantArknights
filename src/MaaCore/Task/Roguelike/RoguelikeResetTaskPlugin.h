@@ -16,6 +16,8 @@ protected:
 
 private:
     bool verify_recruit_panel();
+    bool stop_recruit(const char* reason);
     mutable bool m_check_panel = false;
+    mutable bool m_unexpected_give_up = false;
 };
 }

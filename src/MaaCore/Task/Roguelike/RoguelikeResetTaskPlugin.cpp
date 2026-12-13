@@ -41,12 +41,22 @@ bool asst::RoguelikeResetTaskPlugin::verify(AsstMsg msg, const json::value& deta
         return false;
     }
     m_check_panel = false;
+    m_unexpected_give_up = false;
     if (m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active() &&
-        !m_config->status().observed.pending_oper.empty() &&
-        (task_view == "Roguelike@ChooseOperConfirm" || task_view == "StartExplore@Roguelike@ChooseOperConfirm" ||
-         task_view == "Roguelike@EncounterHistoryRecruitConfirm")) {
-        m_check_panel = true;
-        return true;
+        !m_config->status().observed.pending_oper.empty()) {
+        // A card click cannot authorize consuming the voucher via a give-up dialog.
+        // Keep the native give-up paths available when no candidate was clicked.
+        if (task_view.starts_with("StartExplore@")) {
+            task_view.remove_prefix(std::string_view("StartExplore@").size());
+        }
+        m_unexpected_give_up = task_view == "Roguelike@ChooseOperConfirmToGiveUp" ||
+                               task_view == "Roguelike@StageEncounterGiveUpRecruitConfirm" ||
+                               task_view == "Roguelike@EncounterHistoryGiveUpConfirm";
+        m_check_panel =
+            task_view == "Roguelike@ChooseOperConfirm" || task_view == "Roguelike@EncounterHistoryRecruitConfirm";
+        if (m_unexpected_give_up || m_check_panel) {
+            return true;
+        }
     }
     if (task_view == "Roguelike@StartExplore") {
         return true;
@@ -95,6 +105,16 @@ bool asst::RoguelikeResetTaskPlugin::verify_recruit_panel()
             evidence.panel_matches = true;
             return true;
         }
+        if (seen.empty() && edges == 0 && lower == 0) {
+            RegionOCRer placeholder(image, Rect { 5, 155, 333, 91 });
+            placeholder.set_use_raw(true);
+            placeholder.set_bin_threshold(0, 170);
+            placeholder.set_bin_expansion(2);
+            const auto hint = placeholder.analyze();
+            if (hint && hint->text == "轻触右侧干员以查看详情") {
+                return stop_recruit("panel_empty");
+            }
+        }
         const bool known_other = !seen.empty() && seen != expected &&
                                  (BattleData.get_all_oper_names().contains(seen) || seen.starts_with("预备干员"));
         if (known_other || (seen == expected && expected_elite >= 1 && elite >= 1 && elite != expected_elite)) {
@@ -107,17 +127,25 @@ bool asst::RoguelikeResetTaskPlugin::verify_recruit_panel()
         LogWarn << "Sidecar recruit panel unknown, withholding inventory confirmation";
         return true;
     }
-    LogWarn << "Sidecar recruit confirmation stopped" << expected << expected_elite << "conflicts" << conflicts;
+    return stop_recruit(conflicts ? "panel_conflict" : "panel_unverified");
+}
+
+bool asst::RoguelikeResetTaskPlugin::stop_recruit(const char* reason)
+{
+    LogWarn << "Sidecar recruit confirmation stopped" << m_config->status().observed.pending_oper << reason;
     m_config->sidecar.reject_recruit();
     m_task_ptr->set_enable(false);
     auto info = basic_info_with_what("RoguelikeRecruitmentStopped");
-    info["details"]["reason"] = conflicts ? "panel_conflict" : "panel_unverified";
+    info["details"]["reason"] = reason;
     callback(AsstMsg::SubTaskExtraInfo, info);
     return true;
 }
 
 bool asst::RoguelikeResetTaskPlugin::_run()
 {
+    if (m_unexpected_give_up) {
+        return stop_recruit("unexpected_give_up");
+    }
     if (m_check_panel) {
         return verify_recruit_panel();
     }
