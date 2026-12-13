@@ -5,7 +5,6 @@
 #include "Controller/Controller.h"
 #include "MaaUtils/NoWarningCV.hpp"
 #include "Utils/Logger.hpp"
-#include "Vision/Matcher.h"
 #include "Vision/RegionOCRer.h"
 
 bool asst::RoguelikeResetTaskPlugin::verify(AsstMsg msg, const json::value& details) const
@@ -70,20 +69,10 @@ bool asst::RoguelikeResetTaskPlugin::verify_recruit_panel()
     const auto replacements = Task.get<OcrTaskInfo>("CharsNameOcrReplace");
     int conflicts = 0;
     bool panel_present = false;
-    for (int i = 0; i < 3 && !need_exit(); ++i) {
-        if (i != 0) {
-            sleep(120);
-        }
-        const auto image = ctrler()->get_image();
-        panel_present = false;
-        if (image.cols != 1280 || image.rows != 720 || image.channels() != 3) {
-            continue;
-        }
-        Matcher button(image);
-        button.set_task_info("JieGarden@Roguelike@ChooseOperConfirm");
-        if (!button.analyze()) {
-            continue;
-        }
+    // Bind identity to the actual frame that authorized the parent's confirm action.
+    const auto hit = get_hit_image();
+    if (!need_exit() && hit && hit->cols == 1280 && hit->rows == 720 && hit->channels() == 3) {
+        const auto& image = *hit;
         panel_present = true;
         RegionOCRer name(image, Rect { 8, 87, 322, 30 });
         name.set_replace(replacements->replace_map, replacements->replace_full);

@@ -637,27 +637,21 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
     pre_battlefield = m_battlefield_opers;
 
     const bool sample = sample_sidecar_battle();
-    // Skills and timed retreats above can change the hand and DP after the loop screenshot.
-    const cv::Mat observation_image = sample ? ctrler()->get_image() : image;
-    if (!update_battle_hand(observation_image, sample)) {
+    if (!update_battle_hand(image, sample)) {
         return false;
     }
-    const bool dp_known = update_cost(observation_image, sample ? cv::Mat() : image_prev);
+    const bool dp_known = update_cost(image, image_prev);
     const bool diagnose = m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden;
-    const bool kills_known = update_kills(observation_image, sample ? cv::Mat() : image_prev);
+    const bool kills_known = update_kills(image, image_prev);
     if (diagnose) {
         try {
-            record_battle_probe(observation_image, kills_known, dp_known);
+            record_battle_probe(image, kills_known, dp_known);
         }
         catch (const std::exception& e) {
             LogWarn << "Sidecar battle diagnostic unavailable" << e.what();
         }
     }
     m_probe.previous_step = "no_action";
-    if (m_sidecar_battle.issued_deploy && confirm_sidecar_deploy()) {
-        return true;
-    }
-
     std::unordered_set<std::string> cur_cooling;
     size_t cur_available_count = 0;   // without drones
     size_t cur_deployments_count = 0; // without drones
@@ -685,10 +679,10 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
         break;
     }
 
-    if (sample && tick_sidecar_battle(
-                      dp_known ? std::optional(m_cost) : std::nullopt,
-                      kills_known ? std::optional(m_kills) : std::nullopt)) {
-        return true;
+    if (sample) {
+        tick_sidecar_battle(
+            dp_known ? std::optional(m_cost) : std::nullopt,
+            kills_known ? std::optional(m_kills) : std::nullopt);
     }
 
     if (do_best_deploy()) { // 这是新的部署逻辑，更加精确

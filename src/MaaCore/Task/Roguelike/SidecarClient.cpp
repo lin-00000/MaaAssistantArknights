@@ -527,7 +527,6 @@ struct SidecarClient::Worker
 
     unsigned short port;
     bool active;
-    bool battle_active;
     std::atomic_uint64_t battle_generation = 0;
     json::value start = json::object {};
     std::shared_ptr<Run> current;
@@ -545,10 +544,9 @@ struct SidecarClient::Worker
     std::thread thread;
     std::thread shadow_thread;
 
-    Worker(unsigned short port_, bool active_, bool battle_active_) :
+    Worker(unsigned short port_, bool active_) :
         port(port_),
-        active(active_),
-        battle_active(battle_active_)
+        active(active_)
     {
         thread = std::thread([this] { work(false); });
         try {
@@ -779,11 +777,13 @@ SidecarClient::SidecarClient()
 {
     if (auto port = sidecar_port()) {
         const bool active = active_mode("MAA_AI_SIDECAR_MODE");
-        const bool battle = active && active_mode("MAA_AI_SIDECAR_BATTLE_MODE");
+        if (active_mode("MAA_AI_SIDECAR_BATTLE_MODE")) {
+            LogWarn << "Battle mode is observation only, ignoring active request";
+        }
         try {
-            m_worker = std::make_unique<Worker>(port, active, battle);
+            m_worker = std::make_unique<Worker>(port, active);
             LogInfo << "Sidecar enabled" << port << (active ? "active" : "shadow") << sidecar_timeout().count()
-                    << "battle" << (battle ? "active" : "shadow");
+                    << "battle" << "shadow";
         }
         catch (const std::exception& e) {
             LogWarn << "Sidecar startup failed" << e.what();
@@ -801,11 +801,6 @@ bool SidecarClient::roster_evidence() const
 bool SidecarClient::macro_active() const
 {
     return m_worker && m_worker->active;
-}
-
-bool SidecarClient::battle_active() const
-{
-    return m_worker && m_worker->battle_active;
 }
 
 std::chrono::milliseconds SidecarClient::battle_timeout() const
@@ -852,7 +847,7 @@ std::future<std::optional<json::value>> SidecarClient::request_battle_plan(json:
                 data["run_id"] = run->id;
                 data["request_id"] = std::to_string(++run->sequence);
                 if (run->durable) {
-                    data["mode"] = worker->battle_active ? "active" : "shadow";
+                    data["mode"] = "shadow";
                 }
                 auto reply = sidecar_post(worker->port, replan ? L"/v1/battle/replan" : L"/v1/battle/plan", data);
                 if (expired()) {
@@ -863,7 +858,7 @@ std::future<std::optional<json::value>> SidecarClient::request_battle_plan(json:
                 }
                 promise->set_value(std::move(reply));
             },
-            !m_worker->battle_active)) {
+            true)) {
         return {};
     }
     return future;
@@ -1193,7 +1188,7 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
             auto answer = future.get();
             result.candidate = answer.first;
             result.decision_reason = std::move(answer.second);
-            if (result.candidate && *result.candidate != fallback) {
+            if ((result.candidate && *result.candidate != fallback) || result.decision_reason == "constraints") {
                 result.apply_by = deadline;
             }
             return result;
@@ -1220,11 +1215,6 @@ bool SidecarClient::roster_evidence() const
 }
 
 bool SidecarClient::macro_active() const
-{
-    return false;
-}
-
-bool SidecarClient::battle_active() const
 {
     return false;
 }

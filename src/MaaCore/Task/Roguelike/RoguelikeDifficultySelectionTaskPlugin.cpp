@@ -94,7 +94,8 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::_run()
     Log.info(__FUNCTION__, "| current_difficulty:", m_current_difficulty, "next difficulty:", difficulty);
 
     // 仅在插件记录的当前难度与目标难度不一致时重新选择难度
-    if (!select_difficulty(difficulty) && guard_start()) {
+    const bool selected = select_difficulty(difficulty);
+    if (guard_start() && (!selected || !start_still_visible())) {
         m_task_ptr->set_enable(false);
         LogWarn << "Sidecar difficulty selection stopped before StartExplore";
         callback(AsstMsg::SubTaskExtraInfo, basic_info_with_what("RoguelikeDifficultySelectionStopped"));
@@ -109,11 +110,7 @@ int asst::RoguelikeDifficultySelectionTaskPlugin::detect_current_difficulty() co
 {
     LogTraceFunction;
 
-    return detect_current_difficulty(ctrler()->get_image());
-}
-
-int asst::RoguelikeDifficultySelectionTaskPlugin::detect_current_difficulty(const cv::Mat& image) const
-{
+    const cv::Mat image = ctrler()->get_image();
     OCRer analyzer(image);
     analyzer.set_task_info("Roguelike@ChooseDifficulty_AnalyzeCurrentDifficulty");
     if (analyzer.analyze()) {
@@ -139,33 +136,18 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::select_difficulty(const int d
     const std::string& theme = m_config->get_theme();
     static std::unordered_set<std::string> initialized_themes;
 
-    if (guard_start()) {
-        if (m_start_rect.width <= 0 || m_start_rect.height <= 0 ||
-            !ProcessTask(*this, { theme + "@Roguelike@ChooseDifficultyEnter" }).run()) {
+    if (!initialized_themes.contains(theme)) {
+        if (!ProcessTask(*this, { theme + "@Roguelike@ChooseDifficultyEnter" }).run() && guard_start()) {
             return false;
         }
-        // Do not try StartExplore on an unidentified page or swipe a lobby.
-        const auto image = ctrler()->get_image();
-        if (image.empty()) {
-            return false;
-        }
-        Matcher picker(image);
-        picker.set_task_info(theme + "@Roguelike@ChooseDifficulty");
-        OCRer confirm(image);
-        confirm.set_task_info(theme + "@Roguelike@ChooseDifficultyConfirm");
-        Matcher home(image);
-        home.set_task_info(theme + "@Roguelike@StartExplore");
-        if (!picker.analyze() || home.analyze() || !confirm.analyze()) {
-            return false;
-        }
-    }
-    else if (!initialized_themes.contains(theme)) {
-        ProcessTask(*this, { theme + "@Roguelike@ChooseDifficultyEnter" }).run();
 
         // 第一次运行肉鸽或者重装游戏后没有难度按钮，先判断下有没有 Confirm，没有就点一下 StartExplore
         OCRer confirm_matcher(ctrler()->get_image());
         confirm_matcher.set_task_info(theme + "@Roguelike@ChooseDifficultyConfirm");
         if (!confirm_matcher.analyze()) {
+            if (guard_start()) {
+                return false;
+            }
             Log.warn("Failed to find difficulty selection UI. Try to click Roguelike@StartExplore.");
             Matcher start_explore_matcher(ctrler()->get_image());
             start_explore_matcher.set_task_info(theme + "@Roguelike@StartExplore");
@@ -191,7 +173,9 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::select_difficulty(const int d
             Log.info("Current difficulty is already set to the target difficulty:", difficulty);
             return true;
         }
-        ProcessTask(*this, { theme + "@Roguelike@ChooseDifficultyEnter" }).run();
+        if (!ProcessTask(*this, { theme + "@Roguelike@ChooseDifficultyEnter" }).run() && guard_start()) {
+            return false;
+        }
     }
 
     if (difficulty == INT_MAX) {
@@ -226,9 +210,6 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::select_difficulty(const int d
     Log.info("Target difficulty:", difficulty);
     Log.info("Current difficulty:", m_current_difficulty);
 
-    if (guard_start()) {
-        return confirm_jie_garden_difficulty();
-    }
     ProcessTask(*this, { theme + "@Roguelike@ChooseDifficultyConfirm" }).run();
 
     return true;
@@ -240,101 +221,22 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::guard_start() const
            m_config->get_difficulty() == INT_MAX && m_config->sidecar.macro_active();
 }
 
-// The parent StartExplore action was recognized before this plugin opened the
-// difficulty picker. Do not release that click until its original target is back.
-bool asst::RoguelikeDifficultySelectionTaskPlugin::confirm_jie_garden_difficulty()
+// The parent matched StartExplore before running this plugin. Never use a stale hit.
+bool asst::RoguelikeDifficultySelectionTaskPlugin::start_still_visible() const
 {
-    constexpr auto start = "JieGarden@Roguelike@StartExplore";
-    constexpr auto select = "JieGarden@Roguelike@ChooseDifficulty";
-    auto same_position = [](const Rect& lhs, const Rect& rhs) {
-        return std::abs(lhs.x - rhs.x) <= 3 && std::abs(lhs.y - rhs.y) <= 3 && lhs.width == rhs.width &&
-               lhs.height == rhs.height;
-    };
-    auto selected_button = [&](const cv::Mat& image) -> std::optional<Rect> {
-        if (image.empty() || m_current_difficulty < 0) {
-            return std::nullopt;
-        }
-        Matcher home(image);
-        home.set_task_info(start);
-        if (home.analyze()) {
-            return std::nullopt; // A composite or transitional frame cannot justify a selection.
-        }
-        Matcher button(image);
-        button.set_task_info(select);
-        const auto match = button.analyze();
-        if (!match || match->score < 0.85 || std::abs(match->rect.x - 1130) > 5 || std::abs(match->rect.y - 353) > 5) {
-            return std::nullopt;
-        }
-        OCRer label(image);
-        label.set_task_info("JieGarden@Roguelike@ChooseDifficultyConfirm");
-        const auto words = label.analyze();
-        if (!words || words->size() != 1 || words->front().text != "选择" || words->front().score < 0.9) {
-            return std::nullopt;
-        }
-        const auto& text = words->front().rect;
-        if (std::abs(text.x + text.width / 2 - (match->rect.x + 90)) > 12 ||
-            std::abs(text.y + text.height / 2 - (match->rect.y + 26)) > 8 ||
-            detect_current_difficulty(image) != m_current_difficulty) {
-            return std::nullopt;
-        }
-        return match->rect;
-    };
-    auto lobby = [&](const cv::Mat& image) {
-        if (image.empty()) {
-            return false;
-        }
-        Matcher home(image);
-        home.set_task_info(start);
-        const auto match = home.analyze();
-        if (!match || match->score < 0.9 || !same_position(match->rect, m_start_rect)) {
-            return false;
-        }
-        Matcher picker(image);
-        picker.set_task_info(select);
-        return !picker.analyze();
-    };
-
-    const auto button = selected_button(ctrler()->get_image());
-    if (!button || need_exit()) {
+    const auto image = ctrler()->get_image();
+    if (image.empty() || need_exit() || m_start_rect.area() <= 0) {
         return false;
     }
-    // Stay well inside the matched button. The old randomized OCR rectangle
-    // extended to its right edge. Never repeat the StartExplore action.
-    const Point center { button->x + button->width / 2, button->y + button->height / 2 };
-    for (int attempt = 1; attempt <= 2; ++attempt) {
-        if (need_exit() || !ctrler()->click(center)) {
-            return false;
-        }
-        LogInfo << "Sidecar difficulty confirmation input" << attempt << m_current_difficulty;
-        bool seen_home = false;
-        int verified_picker_frames = 0;
-        for (int step = 0; step < 6 || (step == 6 && seen_home); ++step) {
-            if (!sleep(step == 0 ? 500 : (seen_home ? 120 : 400))) {
-                return false;
-            }
-            const auto frame = ctrler()->get_image();
-            if (lobby(frame)) {
-                if (seen_home) {
-                    LogInfo << "Sidecar difficulty lobby verified" << m_start_rect;
-                    return true;
-                }
-                seen_home = true;
-                continue;
-            }
-            if (seen_home) {
-                return false; // A page change invalidates the original target.
-            }
-            if (attempt == 1 && step >= 4) {
-                const auto current = selected_button(frame);
-                if (!current || !same_position(*current, *button)) {
-                    return false;
-                }
-                ++verified_picker_frames;
-            }
-        }
-        if (seen_home || verified_picker_frames != 2) {
-            return false;
-        }
+    Matcher home(image);
+    home.set_task_info("JieGarden@Roguelike@StartExplore");
+    const auto match = home.analyze();
+    if (!match || match->score < 0.9 || std::abs(match->rect.x - m_start_rect.x) > 3 ||
+        std::abs(match->rect.y - m_start_rect.y) > 3 || match->rect.width != m_start_rect.width ||
+        match->rect.height != m_start_rect.height) {
+        return false;
     }
-    return false;
+    Matcher picker(image);
+    picker.set_task_info("JieGarden@Roguelike@ChooseDifficulty");
+    return !picker.analyze();
 }

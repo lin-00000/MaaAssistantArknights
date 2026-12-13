@@ -1,8 +1,4 @@
 #pragma once
-#include <chrono>
-#include <set>
-#include <tuple>
-
 #include "AbstractRoguelikeTaskPlugin.h"
 #include "Common/AsstBattleDef.h"
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
@@ -12,10 +8,12 @@ namespace asst
 // 干员招募信息
 struct RoguelikeRecruitInfo
 {
-    std::string name;          // 干员名字
+    std::string name; // 干员名字
+    std::optional<int> hope_cost;
+    int elite = 0;
+    int level = 0;
     int priority = 0;          // 招募优先级 (0-1000)
     int page_index = 0;        // 所在页码 (用于判断翻页方向)
-    std::optional<int> hope_cost;
     bool is_alternate = false; // 是否后备干员 (允许重复招募、划到后备干员时不再往右划动)
 };
 
@@ -34,61 +32,38 @@ protected:
     // 滑动到干员列表的最左侧
     void swipe_to_the_left_of_operlist(int loop_times = 2);
     // 缓慢向干员列表的左侧/右侧滑动
-    bool slowly_swipe(bool to_left, int swipe_dist = 500, bool alternate_anchor = false, bool checked_return = false);
+    void slowly_swipe(bool to_left, int swipe_dist = 500);
 
 private:
-    using CardView = std::vector<battle::roguelike::Recruitment>;
-    struct ScannedCards
-    {
-        std::set<std::tuple<std::string, int, int>> identities;
-        std::vector<CardView> views;
-        int hope = -1;
-    };
-    // A resume constraint may veto the native pick. It must never supply a pick.
-    struct ResumeCheck
-    {
-        std::string name;
-        int elite;
-        int level;
-        int cost;
-        int hope;
-        int starts;
-    };
-    std::optional<ResumeCheck> m_resume_check;
-
-    struct RecruitOverride
-    {
-        const RoguelikeRecruitInfo& native;
-        std::chrono::steady_clock::time_point apply_by;
-    };
-
     // 尝试招募指定助战干员
     bool recruit_support_char(const std::string& name, const int max_refresh);
     // 招募指定的自有干员
     bool recruit_own_char(const std::string& name);
     // 直接招募第一个干员
     bool lazy_recruit();
+
     // 招募指定干员
     //
     // 输入参数:
     //   char_name: 干员名称
     //   is_rtl: 滑动方向 (true: 从右向左; false: 从左向右，需要先滑动到最左侧)
     // 返回值: 招募结果 (true: 成功; false: 失败)
-    bool recruit_appointed_char(
-        const std::string& char_name,
-        bool is_rtl = false,
-        std::optional<int> expected_cost = std::nullopt,
-        const ScannedCards* scanned_cards = nullptr,
-        const RecruitOverride* proposal = nullptr,
-        bool reverse_on_miss = false,
-        bool first_page_target = false);
+    struct RecruitCheck
+    {
+        const RoguelikeRecruitInfo& target;
+        int hope;
+        const SidecarClient::MacroDecision* proposal;
+        bool expired = false;
+    };
+
+    bool recruit_appointed_char(const std::string& char_name, bool is_rtl = false, RecruitCheck* check = nullptr);
+    static bool recruit_page_visible(const cv::Mat& image);
     static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
-    bool settle_recruit_scroll(cv::Mat& image);
     bool stop_changed_recruit();
-    // 选择干员
-    void select_oper(const battle::roguelike::Recruitment& oper);
     std::string m_clicked_name;
     bool m_click_sent = false;
+    // 选择干员
+    void select_oper(const battle::roguelike::Recruitment& oper);
     // 保留月度干员晋升希望时，是否允许本次招募
     bool is_zero_hope_recruit(const std::string& name) const;
     // 找出给定的 Offset 组所有满足条件的干员

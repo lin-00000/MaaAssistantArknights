@@ -16,8 +16,7 @@ protected:
 
 private:
     int detect_current_difficulty() const;
-    int detect_current_difficulty(const cv::Mat& image) const;
-    bool confirm_jie_garden_difficulty();
+    bool start_still_visible() const;
     bool guard_start() const;
     mutable Rect m_start_rect;
     bool select_difficulty(const int difficulty = 0);

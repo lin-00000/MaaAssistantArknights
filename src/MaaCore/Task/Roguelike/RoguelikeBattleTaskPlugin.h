@@ -82,8 +82,6 @@ protected:
     {
         std::future<std::optional<json::value>> pending;
         std::chrono::steady_clock::time_point deadline, next_probe;
-        std::optional<std::pair<battle::OperNameTag, Point>> issued_deploy;
-        unsigned still_in_hand = 0;
         int64_t epoch = 0;
         int ttl_ms = 0;
         SidecarObservation sent;
@@ -113,9 +111,8 @@ protected:
     bool sample_sidecar_battle() const;
     bool update_battle_hand(const cv::Mat& image, bool read_cost);
     void observe_sidecar_hand();
-    bool confirm_sidecar_deploy();
-    bool tick_sidecar_battle(std::optional<int> dp, std::optional<int> kills);
-    bool apply_sidecar_battle(const json::value& reply, std::optional<int> dp, std::optional<int> kills);
+    void tick_sidecar_battle(std::optional<int> dp, std::optional<int> kills);
+    void compare_sidecar_battle(const json::value& reply, std::optional<int> dp, std::optional<int> kills);
     bool sidecar_tile_allowed(
         const battle::DeploymentOper& oper,
         Point tile,

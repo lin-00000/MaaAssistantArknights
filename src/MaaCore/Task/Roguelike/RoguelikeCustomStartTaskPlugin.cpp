@@ -1,8 +1,5 @@
 #include "RoguelikeCustomStartTaskPlugin.h"
 
-#include <algorithm>
-#include <optional>
-
 #include "Config/GeneralConfig.h"
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/TaskData.h"
@@ -42,12 +39,7 @@ bool asst::RoguelikeCustomStartTaskPlugin::verify(AsstMsg msg, const json::value
     };
 
     m_waiting_to_run = RoguelikeCustomType::None;
-    if (m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active() &&
-        m_squad == "指挥分队" && !m_config->get_run_for_collectible()) {
-        if (msg == AsstMsg::SubTaskCompleted && task_view == "Roguelike@Begin") {
-            m_waiting_to_run = RoguelikeCustomType::CheckSquadPage;
-            return true;
-        }
+    if (m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active()) {
         if (msg == AsstMsg::SubTaskStart && task_view == "Roguelike@ExitThenAbandon") {
             m_waiting_to_run = RoguelikeCustomType::CheckSquadExit;
             return true;
@@ -150,41 +142,29 @@ bool asst::RoguelikeCustomStartTaskPlugin::load_params(const json::value& params
 
 bool asst::RoguelikeCustomStartTaskPlugin::_run()
 {
-    if (m_waiting_to_run == RoguelikeCustomType::CheckSquadPage) {
-        return check_squad_page();
-    }
-    if (m_waiting_to_run == RoguelikeCustomType::CheckSquadExit) {
-        const auto image = ctrler()->get_image();
-        if (image.empty()) {
-            return stop_squad(image, "exit_without_frame");
+    if (m_waiting_to_run == RoguelikeCustomType::CheckSquadExit ||
+        m_waiting_to_run == RoguelikeCustomType::CheckSquadConfirmation) {
+        const auto hit = get_hit_image();
+        if (!hit) {
+            return stop_squad({}, "missing_hit_frame");
         }
-        OCRer title(image);
+        OCRer title(*hit);
         title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
-        if (title.analyze()) {
-            return stop_squad(image, "exit_on_squad_page");
+        if (m_waiting_to_run == RoguelikeCustomType::CheckSquadExit) {
+            // The red back icon also matches the opening squad and recruitment pages.
+            Matcher voucher(*hit);
+            voucher.set_task_info("JieGarden@Roguelike@ChooseOperFlag");
+            if (voucher.analyze() || title.analyze()) {
+                return stop_squad(*hit, "exit_on_opening_page");
+            }
+            return true;
         }
-        return true;
-    }
-    if (m_waiting_to_run == RoguelikeCustomType::CheckSquadConfirmation) {
-        // ProcessTask performs a separate match after the selection plugin returns. Bind
-        // that match to the selected column and recheck the page just before its input.
-        const auto image = ctrler()->get_image();
         const int target = m_squad_column;
         m_squad_column = -1;
-        if (image.empty() || m_confirm_rect.area() <= 0 ||
-            std::abs(m_confirm_rect.x + m_confirm_rect.width / 2 - target) > 35) {
-            return stop_squad(image, "confirmation_moved");
+        if (m_confirm_rect.area() <= 0 || std::abs(m_confirm_rect.x + m_confirm_rect.width / 2 - target) > 35 ||
+            !title.analyze()) {
+            return stop_squad(*hit, "confirmation_moved");
         }
-        OCRer title(image);
-        title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
-        Matcher button(image);
-        button.set_task_info("JieGarden@Roguelike@SquadConfirm");
-        const auto match = button.analyze();
-        if (!match || std::abs(match->rect.x - m_confirm_rect.x) > 3 ||
-            std::abs(match->rect.y - m_confirm_rect.y) > 3 || !title.analyze()) {
-            return stop_squad(image, "confirmation_page_changed");
-        }
-        LogInfo << "Sidecar squad confirmation verified" << m_confirm_rect;
         return true;
     }
     const std::unordered_map<RoguelikeCustomType, std::function<bool(void)>> TypeActuator = {
@@ -206,7 +186,9 @@ bool asst::RoguelikeCustomStartTaskPlugin::stop_squad(const cv::Mat& frame, std:
 {
     m_task_ptr->set_enable(false);
     LogWarn << "Sidecar squad selection stopped" << reason;
-    utils::save_debug_image(frame, utils::path("debug/roguelike/squad"), true, reason);
+    if (!frame.empty()) {
+        utils::save_debug_image(frame, utils::path("debug/roguelike/squad"), true, reason);
+    }
     auto info = basic_info_with_what("RoguelikeSquadSelectionStopped");
     info["details"]["reason"] = std::string(reason);
     callback(AsstMsg::SubTaskExtraInfo, info);
@@ -214,83 +196,8 @@ bool asst::RoguelikeCustomStartTaskPlugin::stop_squad(const cv::Mat& frame, std:
     return true;
 }
 
-bool asst::RoguelikeCustomStartTaskPlugin::check_squad_page()
-{
-    // An interrupted opening also has the red back icon used by ExitThenAbandon.
-    // Route only this Begin instance; leave all ordinary lobby and battle routes intact.
-    constexpr std::string_view begin = "JieGarden@Roguelike@Begin";
-    auto* process = static_cast<ProcessTask*>(m_task_ptr);
-    if (!m_resume_squad_frame.empty()) {
-        process->remove_override_next(begin);
-        m_resume_squad_frame.release();
-    }
-    m_squad_column = -1;
-    const auto frame = ctrler()->get_image();
-    if (frame.empty()) {
-        return true;
-    }
-    OCRer title(frame);
-    title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
-    title.set_required({ "选择分队" });
-    if (!title.analyze()) {
-        return true;
-    }
-    if (!process->override_next(begin, { "JieGarden@Roguelike@Squad-EnterPoint" })) {
-        return stop_squad(frame, "resume_route_unavailable");
-    }
-    LogInfo << "Sidecar resuming interrupted command squad";
-    m_resume_squad_frame = frame.clone();
-    return true;
-}
-
-// Only reselect when the original card and its unexpanded description are still visible.
-// A missing confirm template by itself is not evidence that a click was dropped.
-static std::optional<asst::Rect>
-    unselected_command_squad(const cv::Mat& first, const cv::Mat& image, const asst::Rect& original)
-{
-    using namespace asst;
-    const int x = original.x + original.width / 2;
-    if (first.size() != image.size() || first.type() != image.type() || x < 135 || x > 1145) {
-        return std::nullopt;
-    }
-    OCRer title(image);
-    title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
-    if (!title.analyze()) {
-        return std::nullopt;
-    }
-    OCRer names(image, Rect { 0, 383, 1280, 142 });
-    const auto cards = names.analyze();
-    if (!cards) {
-        return std::nullopt;
-    }
-    const auto target = std::ranges::find(*cards, "指挥分队", &OCRer::Result::text);
-    if (target == cards->end() || target->score < 0.9 || std::abs(target->rect.x - original.x) > 4 ||
-        std::abs(target->rect.y - original.y) > 4 || std::abs(target->rect.width - original.width) > 6 ||
-        std::abs(target->rect.height - original.height) > 6) {
-        return std::nullopt;
-    }
-    OCRer description(image, Rect { x - 132, 488, 264, 109 });
-    description.set_required({ "目标生命上限" });
-    if (!description.analyze()) {
-        return std::nullopt;
-    }
-    // The label, artwork and confirmation area must still look like the pre-click card.
-    for (const auto& area : { cv::Rect(x - 122, 245, 244, 235), cv::Rect(x - 108, 500, 216, 109) }) {
-        cv::Mat delta;
-        cv::absdiff(first(area), image(area), delta);
-        if (cv::countNonZero(delta.reshape(1) > 32) > area.area() * 3 / 50) {
-            return std::nullopt;
-        }
-    }
-    return target->rect;
-}
-
 bool asst::RoguelikeCustomStartTaskPlugin::hijack_squad()
 {
-    const cv::Mat resume = std::move(m_resume_squad_frame);
-    if (!resume.empty()) {
-        static_cast<ProcessTask*>(m_task_ptr)->remove_override_next("JieGarden@Roguelike@Begin");
-    }
     std::string squad = !m_config->get_run_for_collectible() ? m_squad : m_collectible_mode_squad;
     if (squad.empty()) { // 简单处理，认为指挥分队无需滑屏，没有就随机
         return ProcessTask(
@@ -311,94 +218,20 @@ bool asst::RoguelikeCustomStartTaskPlugin::hijack_squad()
         analyzer.set_required({ squad });
 
         if (!analyzer.analyze()) {
-            if (!resume.empty()) {
-                return stop_squad(image, "resume_card_not_found");
-            }
             ProcessTask(*this, { "Roguelike@SquadSlowlySwipeToTheRight" }).run();
             sleep(Task.get("RoguelikeCustom-HijackSquad")->post_delay);
             continue;
         }
         const auto& rect = analyzer.get_result().front().rect;
+        const bool sent = ctrler()->click(rect);
         if (m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active() &&
-            squad == "指挥分队") {
-            const auto valid = [](const cv::Mat& frame) {
-                return frame.cols == 1280 && frame.rows == 720 && frame.type() == CV_8UC3;
-            };
-            if (!valid(image)) {
-                return stop_squad(image, "invalid_image");
+            squad == "指挥分队" && !m_config->get_run_for_collectible()) {
+            if (!sent) {
+                return stop_squad(image, "selection_not_sent");
             }
-            auto confirmation = [&](const cv::Mat& frame) {
-                Matcher button(frame);
-                button.set_task_info("JieGarden@Roguelike@SquadConfirm");
-                auto match = button.analyze();
-                if (!match) {
-                    return 0;
-                }
-                const int dx = match->rect.x + match->rect.width / 2 - rect.x - rect.width / 2;
-                return std::abs(dx) <= 35 ? 1 : -1;
-            };
-            if (confirmation(image) != 0) {
-                return stop_squad(image, "already_selected");
-            }
-            if (!resume.empty() && !unselected_command_squad(resume, image, rect)) {
-                return stop_squad(image, "resume_card_unverified");
-            }
-            const cv::Mat first = image.clone();
-            Rect card = rect;
-            // A cold resume already follows a possible click in the previous process.
-            const int limit = resume.empty() ? 2 : 1;
-            for (int attempt = 1; attempt <= limit; ++attempt) {
-                if (need_exit() || !ctrler()->click(card)) {
-                    return stop_squad(image, "input_failed");
-                }
-                LogInfo << "Sidecar squad card input" << squad << attempt << card;
-                std::optional<Rect> stable_card;
-                // Normal case takes one check. The 2.1 s and 2.65 s checks protect against late input.
-                for (const int wait : { 350, 1750, 550 }) {
-                    sleep(wait);
-                    if (need_exit()) {
-                        return true;
-                    }
-                    image = ctrler()->get_image();
-                    if (!valid(image)) {
-                        return stop_squad(image, "invalid_image");
-                    }
-                    const int selected = confirmation(image);
-                    if (selected < 0) {
-                        return stop_squad(image, "wrong_column");
-                    }
-                    if (selected > 0) {
-                        // LastReward uses the same button image. Never hand that page to SquadConfirm.
-                        OCRer title(image);
-                        title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
-                        if (!title.analyze()) {
-                            return stop_squad(image, "page_changed");
-                        }
-                        m_squad_column = rect.x + rect.width / 2;
-                        LogInfo << "Sidecar squad marker" << squad << attempt;
-                        m_config->set_squad(std::move(squad));
-                        return true; // The normal SquadConfirm task owns the confirmation click.
-                    }
-                    if (wait == 350 || attempt == limit) {
-                        continue;
-                    }
-                    auto fresh = unselected_command_squad(first, image, rect);
-                    if (!fresh || (stable_card && (std::abs(fresh->x - stable_card->x) > 2 ||
-                                                   std::abs(fresh->y - stable_card->y) > 2))) {
-                        return stop_squad(image, "unverified_card");
-                    }
-                    stable_card = fresh;
-                }
-                if (!stable_card) {
-                    return stop_squad(image, "missing_confirmation");
-                }
-                card = *stable_card;
-            }
-            return stop_squad(image, "missing_confirmation");
+            m_squad_column = rect.x + rect.width / 2;
         }
-        if (!ctrler()->click(rect)) {
-            return false;
-        }
+
         m_config->set_squad(std::move(squad));
         return true;
     }

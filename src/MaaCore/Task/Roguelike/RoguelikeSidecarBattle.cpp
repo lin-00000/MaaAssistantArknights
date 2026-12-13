@@ -249,38 +249,6 @@ void RoguelikeBattleTaskPlugin::observe_sidecar_hand()
     });
 }
 
-bool RoguelikeBattleTaskPlugin::confirm_sidecar_deploy()
-{
-    auto& state = m_sidecar_battle;
-    const auto& [tag, tile] = *state.issued_deploy;
-    const auto card = std::ranges::find_if(m_cur_deployment_opers, [&](const auto& oper) {
-        return oper.role == tag.role && oper.name == tag.name;
-    });
-    if (card == m_cur_deployment_opers.end()) {
-        LogInfo << "Sidecar battle card left hand" << m_stage_name << state.epoch << tag << tile;
-        m_deployed_time.insert_or_assign(tag, std::chrono::steady_clock::now());
-        const auto& info = RoguelikeRecruit.get_oper_info(m_config->get_theme(), tag);
-        configure_skill_usage(tag, info.skill_usage, info.skill_times);
-    }
-    else if (!card->cooling && ++state.still_in_hand < 2) {
-        return true;
-    }
-    else {
-        // BattleHelper registers a swipe immediately. Release only this attempt's provisional entries.
-        const auto pos = m_used_tiles.find(tile);
-        if (pos != m_used_tiles.end() && pos->second == tag) {
-            m_used_tiles.erase(pos);
-        }
-        const auto oper = m_battlefield_opers.find(tag);
-        if (oper != m_battlefield_opers.end() && oper->second == tile) {
-            m_battlefield_opers.erase(oper);
-        }
-        LogWarn << "Sidecar battle deploy unconfirmed" << m_stage_name << state.epoch << tag << tile;
-    }
-    state.issued_deploy.reset();
-    return false;
-}
-
 bool RoguelikeBattleTaskPlugin::sample_sidecar_battle() const
 {
     if (!m_config->sidecar.enabled() || m_config->get_theme() != RoguelikeTheme::JieGarden ||
@@ -295,7 +263,7 @@ bool RoguelikeBattleTaskPlugin::sample_sidecar_battle() const
     return now >= state.next_probe;
 }
 
-bool RoguelikeBattleTaskPlugin::tick_sidecar_battle(std::optional<int> dp, std::optional<int> kills)
+void RoguelikeBattleTaskPlugin::tick_sidecar_battle(std::optional<int> dp, std::optional<int> kills)
 {
     auto& state = m_sidecar_battle;
     const auto now = std::chrono::steady_clock::now();
@@ -305,20 +273,21 @@ bool RoguelikeBattleTaskPlugin::tick_sidecar_battle(std::optional<int> dp, std::
         state.next_probe = now + 4s;
         if (now >= state.deadline) {
             LogWarn << "Sidecar battle expired" << m_stage_name << state.epoch;
-            return false;
+            return;
         }
         try {
             if (auto reply = response.get()) {
                 state.retry = false;
                 state.next_probe = now + 1s;
-                return apply_sidecar_battle(*reply, dp, kills);
+                compare_sidecar_battle(*reply, dp, kills);
+                return;
             }
         }
         catch (const std::future_error& error) {
             LogWarn << "Sidecar battle unavailable" << error.what();
         }
         LogWarn << "Sidecar battle missing response" << m_stage_name << state.epoch;
-        return false;
+        return;
     }
 
     state.next_probe = now + 2s;
@@ -344,7 +313,7 @@ bool RoguelikeBattleTaskPlugin::tick_sidecar_battle(std::optional<int> dp, std::
                 it == roster.end() || status.observed.pending_recruits.contains(oper.name) ? -1 : it->second.elite });
     }
     if (state.epoch && !state.retry && state.sent == observation) {
-        return false;
+        return;
     }
     json::array hand, ready, occupied;
     const auto& theme = m_config->get_theme();
@@ -397,7 +366,6 @@ bool RoguelikeBattleTaskPlugin::tick_sidecar_battle(std::optional<int> dp, std::
     state.retry = !state.pending.valid();
     state.capture_native = state.pending.valid();
     state.native_action = "wait";
-    return false;
 }
 
 bool RoguelikeBattleTaskPlugin::sidecar_tile_allowed(
@@ -433,7 +401,7 @@ bool RoguelikeBattleTaskPlugin::sidecar_tile_allowed(
     return false;
 }
 
-bool RoguelikeBattleTaskPlugin::apply_sidecar_battle(
+void RoguelikeBattleTaskPlugin::compare_sidecar_battle(
     const json::value& reply,
     std::optional<int> dp,
     std::optional<int> kills)
@@ -445,7 +413,7 @@ bool RoguelikeBattleTaskPlugin::apply_sidecar_battle(
         LogWarn << "Invalid sidecar battle envelope" << m_stage_name << state.epoch;
         state.retry = true;
         state.next_probe = std::chrono::steady_clock::now() + 4s;
-        return false;
+        return;
     }
     const auto deadline = state.deadline - std::chrono::milliseconds(state.ttl_ms - ttl);
     const auto& plan = reply.at("plan");
@@ -455,7 +423,7 @@ bool RoguelikeBattleTaskPlugin::apply_sidecar_battle(
         LogWarn << "Invalid or expired sidecar battle plan" << m_stage_name << state.epoch;
         state.retry = true;
         state.next_probe = std::chrono::steady_clock::now() + 4s;
-        return false;
+        return;
     }
     const bool retreat_due = std::ranges::any_of(m_retreat_plan, [&](const auto& step) {
         return m_used_tiles.contains(step.location) &&
@@ -511,26 +479,10 @@ bool RoguelikeBattleTaskPlugin::apply_sidecar_battle(
             state.retry = true;
             state.next_probe = std::chrono::steady_clock::now() + 4s;
         }
-        if (!m_config->sidecar.battle_active()) {
-            LogInfo << "Sidecar battle shadow" << m_stage_name << state.epoch << "MAA" << state.native_action
-                    << "sidecar deploy" << tag << tile << dir << "same card" << same_card << "executable now"
-                    << executable;
-            return false;
-        }
-        if (!executable) {
-            continue;
-        }
-        if (!deploy_oper(tag.role, tag.name, tile, direction)) {
-            return false;
-        }
-        cancel_oper_selection();
-        m_first_deploy = false;
-        state.issued_deploy.emplace(tag, tile);
-        state.still_in_hand = 0;
-        LogInfo << "Sidecar battle active deploy issued" << m_stage_name << state.epoch << tag << tile << dir;
-        return true;
+        LogInfo << "Sidecar battle shadow" << m_stage_name << state.epoch << "MAA" << state.native_action
+                << "sidecar deploy" << tag << tile << dir << "same card" << same_card << "executable now" << executable;
+        return;
     }
     LogInfo << "Sidecar battle no eligible deploy" << m_stage_name << state.epoch << "MAA" << state.native_action;
-    return false;
 }
 } // namespace asst

@@ -56,7 +56,6 @@ public:
     bool macro_active() const;
     bool roster_evidence() const;
 
-    bool battle_active() const;
     std::chrono::milliseconds battle_timeout() const;
     std::future<std::optional<json::value>> request_battle_plan(json::value data, bool replan);
     void cancel_battle_plan();
