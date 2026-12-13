@@ -2,7 +2,17 @@
 
 #include <algorithm>
 #include <charconv>
+#include <filesystem>
+#include <mutex>
 #include <string_view>
+
+#ifdef _WIN32
+#include "MaaUtils/SafeWindows.hpp"
+#endif
+#include "Config/TaskData.h"
+#include "MaaUtils/ImageIo.h"
+#include "MaaUtils/NoWarningCV.hpp"
+#include "Utils/Platform.hpp"
 
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
 #include "Utils/Logger.hpp"
@@ -10,6 +20,153 @@
 namespace asst
 {
 using namespace std::chrono_literals;
+
+// Captures use the existing game frame only. No extra controller or planner request.
+static int snapshot_probe(const cv::Mat& frame)
+{
+#ifdef _WIN32
+    using Clock = std::chrono::steady_clock;
+    static std::mutex lock;
+    static Clock::time_point next {};
+    static int slot = 0;
+    std::lock_guard guard(lock);
+    if (Clock::now() < next || frame.empty()) {
+        return 0;
+    }
+    next = Clock::now() + 10s;
+    constexpr wchar_t key[] = L"MAA_AI_BATTLE_DIAGNOSTICS";
+    const auto length = GetEnvironmentVariableW(key, nullptr, 0);
+    if (!length) {
+        return 0;
+    }
+    try {
+        std::wstring raw(length, L'\0');
+        const auto count = GetEnvironmentVariableW(key, raw.data(), length);
+        if (!count || count >= length) {
+            return 0;
+        }
+        raw.resize(count);
+        auto dir = utils::path(raw);
+        if (!dir.is_absolute() || dir.root_name().native().size() != 2 ||
+            GetDriveTypeW(dir.root_path().c_str()) != DRIVE_FIXED) {
+            return 0;
+        }
+        dir = std::filesystem::weakly_canonical(dir);
+        if (dir == dir.root_path() || dir.root_name().native().size() != 2 ||
+            GetDriveTypeW(dir.root_path().c_str()) != DRIVE_FIXED) {
+            return 0;
+        }
+        for (auto parent = dir;; parent = parent.parent_path()) {
+            if (std::filesystem::exists(parent / utils::path("MaaCore.dll")) ||
+                std::filesystem::exists(parent / utils::path("MAA.exe"))) {
+                return 0;
+            }
+            if (parent == parent.root_path()) {
+                break;
+            }
+        }
+        std::filesystem::create_directories(dir);
+        slot = slot % 12 + 1;
+        const auto path = dir / utils::path("battle-probe-" + std::to_string(slot) + ".png");
+        if (!std::filesystem::is_symlink(std::filesystem::symlink_status(path)) &&
+            (!std::filesystem::exists(path) || std::filesystem::hard_link_count(path) == 1) &&
+            MAA_NS::imwrite(path, frame)) {
+            return slot;
+        }
+        LogWarn << "Sidecar diagnostic image unavailable";
+    }
+    catch (const std::exception& ex) {
+        LogWarn << "Sidecar diagnostic capture failed" << ex.what();
+    }
+#endif
+    return 0;
+}
+
+void RoguelikeBattleTaskPlugin::record_battle_probe(const cv::Mat& frame, bool kills_known, bool dp_known)
+{
+    auto& state = m_probe;
+    const auto now = BattleProbe::Clock::now();
+    auto age = [&](auto at) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(now - at).count();
+    };
+    if (m_kills_fresh) {
+        if (state.last_kills != m_kills) {
+            state.last_progress = now;
+        }
+        state.last_kills = m_kills;
+        state.last_read = now;
+        state.invalid_streak = 0;
+        state.valid = true;
+        ++state.fresh_frames;
+    }
+    else if (!kills_known) {
+        state.valid = false;
+        ++state.invalid_streak;
+        ++state.invalid_frames;
+    }
+    else {
+        ++state.cached_frames;
+    }
+    if (now < state.next_log || frame.empty()) {
+        return;
+    }
+    state.next_log = now + 2s;
+    const bool never_read = state.last_kills < 0;
+    const auto elapsed = age(state.started);
+    const auto since_read = never_read ? -1 : age(state.last_read);
+    const bool missing = state.invalid_streak >= 3 || (never_read ? elapsed : since_read) >= 6000;
+    const bool stalled = !never_read && age(state.last_progress) >= 30'000;
+    const bool reliable = !missing && state.valid;
+    const int slot = (missing || stalled) ? snapshot_probe(frame) : 0;
+    cv::Mat thumbnail;
+    cv::resize(frame, thumbnail, cv::Size(80, 45), 0, 0, cv::INTER_AREA);
+    const double change = state.thumbnail.empty() || state.thumbnail.type() != thumbnail.type()
+                              ? -1.0
+                              : cv::norm(thumbnail, state.thumbnail, cv::NORM_L1) /
+                                    static_cast<double>(thumbnail.total() * thumbnail.channels());
+    state.thumbnail = std::move(thumbnail);
+    int pause_pixels = -1;
+    const auto task = Task.get("BattleHasStarted");
+    if (task && !task->special_params.empty() && frame.channels() == 3) {
+        const auto rect = make_rect<cv::Rect>(task->roi);
+        if (rect.area() > 0 && (rect & cv::Rect(0, 0, frame.cols, frame.rows)) == rect) {
+            cv::Mat gray;
+            cv::cvtColor(frame(rect), gray, cv::COLOR_BGR2GRAY);
+            pause_pixels = cv::countNonZero(gray > task->special_params[0]);
+        }
+    }
+    const auto ready =
+        std::ranges::count_if(m_cur_deployment_opers, [](const auto& op) { return op.available && !op.cooling; });
+    json::value probe = json::object { { "stage", m_stage_name },
+                                       { "elapsed_ms", elapsed },
+                                       { "read",
+                                         m_kills_fresh ? "fresh"
+                                         : kills_known ? "cache"
+                                                       : "invalid" },
+                                       { "kills", reliable ? json::value(state.last_kills) : json::value() },
+                                       { "total", reliable ? json::value(m_total_kills) : json::value() },
+                                       { "progress_ms", age(state.last_progress) },
+                                       { "age_ms", since_read },
+                                       { "invalid_streak", state.invalid_streak },
+                                       { "fresh_frames", state.fresh_frames },
+                                       { "invalid_frames", state.invalid_frames },
+                                       { "cached_frames", state.cached_frames },
+                                       { "dp", dp_known ? json::value(m_cost) : json::value() },
+                                       { "hand", static_cast<int>(m_cur_deployment_opers.size()) },
+                                       { "ready", static_cast<int>(ready) },
+                                       { "occupied", static_cast<int>(m_used_tiles.size()) },
+                                       { "speed_match", check_in_speedup(frame) },
+                                       { "pause_pixels", pause_pixels },
+                                       { "frame_delta", change },
+                                       { "previous_step", std::string(state.previous_step) },
+                                       { "reason",
+                                         missing   ? "unreadable"
+                                         : stalled ? "stalled"
+                                                   : "normal" },
+                                       { "snapshot", slot } };
+    LogInfo << "Sidecar battle probe" << probe.to_string();
+    state.fresh_frames = state.cached_frames = state.invalid_frames = 0;
+}
 
 static std::string_view sidecar_direction(battle::DeployDirection direction)
 {
@@ -55,6 +212,16 @@ void RoguelikeBattleTaskPlugin::record_native_deploy(
 bool RoguelikeBattleTaskPlugin::update_battle_hand(const cv::Mat& image, bool read_cost)
 {
     const bool ok = update_deployment(false, image, read_cost);
+    if (ok && m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden) {
+        auto& seen = m_config->status().observed;
+        if (!seen.pending_recruits.empty()) {
+            for (const auto& card : m_cur_deployment_opers) {
+                if (!card.cooling && !card.name.empty()) {
+                    seen.observe_name(card.name, true);
+                }
+            }
+        }
+    }
     if (m_sidecar_battle.pending.valid()) {
         if (ok) {
             observe_sidecar_hand();
@@ -158,7 +325,9 @@ bool RoguelikeBattleTaskPlugin::tick_sidecar_battle(std::optional<int> dp, std::
     SidecarObservation observation;
     observation.occupied = m_used_tiles;
     observation.dp_known = dp.has_value();
-    const auto& roster = m_config->status().opers;
+    const auto& status = m_config->status();
+    // Do not echo the click-time prediction back to the planner as visual evidence.
+    const auto& roster = m_config->sidecar.roster_evidence() ? status.observed.opers : status.opers;
     for (const auto& oper : m_cur_deployment_opers) {
         if (oper.index > 31 || oper.name.empty()) {
             continue;
@@ -166,12 +335,13 @@ bool RoguelikeBattleTaskPlugin::tick_sidecar_battle(std::optional<int> dp, std::
         const auto it = roster.find(oper.name);
         observation.hand.emplace(
             oper.index,
-            SidecarHandCard { { oper.role, oper.name },
-                              oper.available,
-                              oper.cooling,
-                              dp && oper.cost >= 0 && *dp >= oper.cost,
-                              oper.cost,
-                              it == roster.end() ? -1 : it->second.elite });
+            SidecarHandCard {
+                { oper.role, oper.name },
+                oper.available,
+                oper.cooling,
+                dp && oper.cost >= 0 && *dp >= oper.cost,
+                oper.cost,
+                it == roster.end() || status.observed.pending_recruits.contains(oper.name) ? -1 : it->second.elite });
     }
     if (state.epoch && !state.retry && state.sent == observation) {
         return false;

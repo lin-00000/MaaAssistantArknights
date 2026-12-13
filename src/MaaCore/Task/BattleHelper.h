@@ -144,6 +144,7 @@ protected:
 
     /* 实时更新的数据 */
     bool m_in_battle = false;
+    bool m_kills_fresh = false;
     int m_kills = 0;
     int m_total_kills = 0;
     int m_cost = 0;

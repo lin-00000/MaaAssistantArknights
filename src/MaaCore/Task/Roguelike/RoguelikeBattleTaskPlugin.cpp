@@ -70,6 +70,7 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
 
     cache_oper_elite_status();
     speed_up();
+    m_probe.started = m_probe.last_progress = BattleProbe::Clock::now();
     bool timeout = false;
     auto start_time = std::chrono::steady_clock::now();
     cv::Mat image, image_prev;
@@ -339,6 +340,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
                 if (retreat_oper(info.location) && m_sidecar_battle.capture_native) {
                     m_sidecar_battle.native_action = "retreat " + info.location.to_string();
                 }
+                m_probe.previous_step = "planned_retreat";
                 Log.info("retreat operator");
                 return true;
             }
@@ -378,6 +380,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
                 for (const auto& info : m_deploy_plan[group_name]) {
                     if (m_kills < info.kill_lower_bound || m_kills > info.kill_upper_bound) {
                         LogDebug << "    deploy info" << oper.name << "in group" << group_name << "is waiting.";
+                        m_probe.previous_step = "waiting_kills";
                         is_success = true; // 如果发现了待命干员，此函数最终返回true
                         continue;
                     }
@@ -418,11 +421,13 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
                         return oper.role == deploy_plan.role && oper.name == deploy_plan.oper_name;
                     });
                 oper_it == m_cur_deployment_opers.end() || !oper_it->available) { // 等费
+                m_probe.previous_step = "waiting_cost";
                 LogTrace << "    best deploy is" << deploy_plan.oper_name << "with rank" << deploy_plan.rank
                          << "but now waiting for cost.";
                 return true;
             }
             battle::OperNameTag oper_tag { deploy_plan.role, deploy_plan.oper_name };
+            m_probe.previous_step = "planned_deploy";
             if (deploy_oper(deploy_plan.role, deploy_plan.oper_name, deploy_plan.placed, deploy_plan.direction)) {
                 record_native_deploy(oper_tag, deploy_plan.placed, deploy_plan.direction);
             }
@@ -638,7 +643,17 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
         return false;
     }
     const bool dp_known = update_cost(observation_image, sample ? cv::Mat() : image_prev);
+    const bool diagnose = m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden;
     const bool kills_known = update_kills(observation_image, sample ? cv::Mat() : image_prev);
+    if (diagnose) {
+        try {
+            record_battle_probe(observation_image, kills_known, dp_known);
+        }
+        catch (const std::exception& e) {
+            LogWarn << "Sidecar battle diagnostic unavailable" << e.what();
+        }
+    }
+    m_probe.previous_step = "no_action";
     if (m_sidecar_battle.issued_deploy && confirm_sidecar_deploy()) {
         return true;
     }
@@ -695,6 +710,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
             bool not_too_many_cooling = cur_cooling.size() < cur_available_count;
 
             if (not_battlefield_too_few && available_too_few && not_too_many_cooling) {
+                m_probe.previous_step = "waiting_availability";
                 Log.info("wait a minute");
                 return true;
             }
@@ -724,6 +740,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
                 best_oper = *best_oper_opt;
             }
             else {
+                m_probe.previous_step = "no_eligible_card";
                 return true;
             }
         }
@@ -731,12 +748,14 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
         // 计算最优部署位置及方向
         auto best_loc_opt = calc_best_loc(best_oper);
         if (!best_loc_opt) {
+            m_probe.previous_step = "no_location";
             Log.info("Tiles full while calc best plan.");
             set_position_full(best_oper, true);
             return true;
         }
         const auto& [placed_loc, direction] = *best_loc_opt;
 
+        m_probe.previous_step = "generic_deploy";
         if (deploy_oper(best_oper.role, best_oper.name, placed_loc, direction)) {
             record_native_deploy({ best_oper.role, best_oper.name }, placed_loc, direction);
         }
@@ -990,6 +1009,7 @@ void asst::RoguelikeBattleTaskPlugin::all_melee_retreat()
 void asst::RoguelikeBattleTaskPlugin::clear()
 {
     BattleHelper::clear();
+    m_probe = BattleProbe {};
     m_config->sidecar.cancel_battle_plan();
     m_sidecar_battle = SidecarBattle {};
     m_stage_name.clear();

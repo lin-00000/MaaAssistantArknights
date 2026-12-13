@@ -44,6 +44,9 @@ bool asst::RoguelikeSkillSelectionTaskPlugin::_run()
     int delay = Task.get("RoguelikeSkillSelectionMove1")->post_delay;
     bool has_rookie = false;
     for (const auto& [name, skill_vec] : analyzer.get_result()) {
+        if (m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden) {
+            m_config->status().observed.observe_name(name, false);
+        }
         const auto& oper_info = RoguelikeRecruit.get_oper_info(m_config->get_theme(), name);
         const auto monthly_squad_task = m_config->monthly_squad_skill_task(name);
         const bool override_skill = monthly_squad_task.has_value();

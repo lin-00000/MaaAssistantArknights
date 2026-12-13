@@ -93,6 +93,22 @@ protected:
         bool retry = false;
     };
 
+    struct BattleProbe
+    {
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point started {}, last_progress {}, last_read {}, next_log {};
+        int last_kills = -1;
+        int invalid_streak = 0;
+        int cached_frames = 0;
+        int invalid_frames = 0;
+        int fresh_frames = 0;
+        bool valid = false;
+        const char* previous_step = "start";
+        cv::Mat thumbnail;
+    };
+
+    BattleProbe m_probe;
+    void record_battle_probe(const cv::Mat& frame, bool kills_known, bool dp_known);
     SidecarBattle m_sidecar_battle;
     bool sample_sidecar_battle() const;
     bool update_battle_hand(const cv::Mat& image, bool read_cost);

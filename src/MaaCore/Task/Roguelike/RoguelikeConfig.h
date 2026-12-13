@@ -77,6 +77,18 @@ struct RoguelikeObservedInventory
 
     std::unordered_map<std::string, RoguelikeOper> opers;
     std::vector<std::string> collections;
+
+    // A click is only a prediction. Later name matches do not establish an elite level.
+    struct RecruitEvidence
+    {
+        int target_elite = -1;
+        bool skill_ocr = false;
+        bool hand = false;
+    };
+
+    std::unordered_map<std::string, RecruitEvidence> pending_recruits;
+    std::optional<RecruitEvidence> prior_attempt;
+    void observe_name(const std::string& name, bool from_hand);
     std::string pending_oper;
     std::string recruit_prompt;
     std::optional<Purchase> purchase;

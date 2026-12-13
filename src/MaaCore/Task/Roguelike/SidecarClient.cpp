@@ -395,7 +395,12 @@ struct FactOutbox
         return {};
     }
 
-    static bool deliver(unsigned short port, const std::string& route, const json::value& data, const Path& file)
+    static bool deliver(
+        unsigned short port,
+        const std::string& route,
+        const json::value& data,
+        const Path& file,
+        std::atomic_bool* roster = nullptr)
     {
         const wchar_t* endpoint = route == "/v1/run/start"     ? L"/v1/run/start"
                                   : route == "/v1/run/sync"    ? L"/v1/run/sync"
@@ -412,6 +417,9 @@ struct FactOutbox
             (route == "/v1/run/receipt" &&
              (!ack->get("accepted", false) || ack->get("phase", std::string()) != data.get("phase", std::string())))) {
             return false;
+        }
+        if (roster) {
+            roster->store(ack->get("roster_evidence", 0) == 1);
         }
         if (!file.empty() && !DeleteFileW(file.c_str()) && GetLastError() != ERROR_FILE_NOT_FOUND) {
             LogWarn << "Sidecar outbox acknowledged but cleanup failed" << id << key;
@@ -494,13 +502,16 @@ struct SidecarClient::Worker
             auto previous = first_gap.load();
             while (number < previous && !first_gap.compare_exchange_weak(previous, number)) {
             }
-            healthy = false;
+            if (healthy.exchange(false)) {
+                LogWarn << "Sidecar degraded until next run" << id << "first missing fact" << number;
+            }
         }
 
         bool durable = false;
         std::atomic_bool initialized = false;
         std::atomic_bool ready = false;
         std::atomic_bool healthy = true;
+        std::atomic_bool roster_evidence = false;
         std::optional<std::chrono::steady_clock::time_point> started;
     };
 
@@ -688,7 +699,7 @@ struct SidecarClient::Worker
                     const auto& file = saved.get();
                     // A later settlement must not overtake a lost investment or receipt.
                     if (number < run->first_gap.load() && (opening || run->ready)) {
-                        ok = FactOutbox::deliver(port, route, payload, file);
+                        ok = FactOutbox::deliver(port, route, payload, file, opening ? &run->roster_evidence : nullptr);
                         if (file.empty() && ok && !run->reported_failure) {
                             run->reported_failure = true;
                             json::value diagnostic = json::object {
@@ -726,6 +737,8 @@ struct SidecarClient::Worker
                 }
                 if (opening) {
                     run->ready = ok;
+                    LogInfo << "Sidecar durable start" << run->id << "ack" << ok << "roster_evidence"
+                            << run->roster_evidence.load();
                     run->initialized = true;
                 }
             });
@@ -769,6 +782,11 @@ SidecarClient::SidecarClient()
 }
 
 SidecarClient::~SidecarClient() = default;
+
+bool SidecarClient::roster_evidence() const
+{
+    return m_worker && m_worker->current && m_worker->current->roster_evidence.load();
+}
 
 bool SidecarClient::macro_active() const
 {
@@ -893,6 +911,7 @@ void SidecarClient::ensure_run_started(bool observed_start)
             auto reply = sidecar_post(port, L"/v1/run/start", payload);
             if (reply) {
                 run->id = reply->get("run_id", std::string());
+                run->roster_evidence = reply->get("roster_evidence", 0) == 1;
             }
             run->ready = !run->id.empty();
             run->initialized = true;
@@ -1185,6 +1204,11 @@ SidecarClient::MacroDecision SidecarClient::decide_macro(
 #else
 namespace asst
 {
+bool SidecarClient::roster_evidence() const
+{
+    return false;
+}
+
 bool SidecarClient::macro_active() const
 {
     return false;

@@ -276,6 +276,25 @@ std::optional<asst::MonthlySquadTask>
     return m_monthly_squad_task;
 }
 
+void asst::RoguelikeObservedInventory::observe_name(const std::string& name, bool from_hand)
+{
+    auto it = pending_recruits.find(name);
+    if (it == pending_recruits.end() || name == pending_oper) {
+        return;
+    }
+    auto& evidence = it->second;
+    auto& matched = from_hand ? evidence.hand : evidence.skill_ocr;
+    if (matched) {
+        return;
+    }
+    matched = true;
+    LogInfo << "Sidecar roster observation" << name << "skill_ocr" << evidence.skill_ocr << "hand" << evidence.hand;
+    if (evidence.hand && evidence.skill_ocr) {
+        // Preserve a previously verified level, even if the clicked card advertised a higher one.
+        opers.try_emplace(name, RoguelikeOper { .elite = -1, .level = -1 });
+    }
+}
+
 void asst::RoguelikeConfig::observe_transition(std::string_view task)
 {
     if (!sidecar.enabled()) {
@@ -308,11 +327,23 @@ void asst::RoguelikeConfig::observe_transition(std::string_view task)
         const auto found = m_status.opers.find(evidence.pending_oper);
         if (found != m_status.opers.end()) {
             evidence.opers[found->first] = found->second;
+            evidence.pending_recruits.erase(found->first);
+            LogInfo << "Sidecar roster confirmed" << found->first << found->second.elite;
         }
     }
     if (!evidence.pending_oper.empty() &&
         (recruited || task == "StageEncounterGiveUpRecruitConfirm" || task == "EncounterHistoryGiveUpConfirm" ||
-         task == "ChooseOperFlag" || task == "DropsFlag" || task == "NextLevel" || task.ends_with("Enter"))) {
+         task == "ChooseOperFlag" || task == "DropsFlag" || task == "NextLevel" || task == "QuickFormation" ||
+         task == "StartAction" || task.ends_with("Enter"))) {
+        if (task == "StageEncounterGiveUpRecruitConfirm" || task == "EncounterHistoryGiveUpConfirm") {
+            if (evidence.prior_attempt) {
+                evidence.pending_recruits[evidence.pending_oper] = *evidence.prior_attempt;
+            }
+            else {
+                evidence.pending_recruits.erase(evidence.pending_oper);
+            }
+        }
+        evidence.prior_attempt.reset();
         evidence.pending_oper.clear();
         evidence.recruit_prompt.clear();
     }

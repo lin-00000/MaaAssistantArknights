@@ -1031,6 +1031,14 @@ void asst::RoguelikeRecruitTaskPlugin::select_oper(const battle::roguelike::Recr
     m_config->status().opers[oper.name] = { .elite = oper.elite, .level = oper.level };
     if (m_config->sidecar.enabled()) {
         auto& observed = m_config->status().observed;
+        observed.prior_attempt.reset();
+        if (m_config->get_theme() == RoguelikeTheme::JieGarden && !oper.name.empty()) {
+            if (auto it = observed.pending_recruits.find(oper.name); it != observed.pending_recruits.end()) {
+                observed.prior_attempt = it->second;
+            }
+            observed.pending_recruits[oper.name] = { .target_elite = oper.elite };
+            LogInfo << "Sidecar roster pending" << oper.name << oper.elite;
+        }
         observed.pending_oper = oper.name;
         observed.recruit_prompt.clear();
     }

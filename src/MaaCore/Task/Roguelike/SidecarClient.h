@@ -54,6 +54,7 @@ public:
     bool enabled() const { return m_worker != nullptr; }
 
     bool macro_active() const;
+    bool roster_evidence() const;
 
     bool battle_active() const;
     std::chrono::milliseconds battle_timeout() const;

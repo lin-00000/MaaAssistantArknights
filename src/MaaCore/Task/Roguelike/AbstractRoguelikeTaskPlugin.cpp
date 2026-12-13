@@ -41,9 +41,22 @@ json::value asst::AbstractRoguelikeTaskPlugin::sidecar_inventory() const
             items.push_back(name);
         }
     }
-    return json::object { { "operators", std::move(operators) },
-                          { "operator_elites", std::move(elites) },
-                          { "items", std::move(items) } };
+    json::value inventory = json::object { { "operators", std::move(operators) },
+                                           { "operator_elites", std::move(elites) },
+                                           { "items", std::move(items) } };
+    if (track && m_config->sidecar.roster_evidence() && !status.observed.pending_recruits.empty()) {
+        json::value pending = json::object {};
+        for (const auto& [name, entry] : status.observed.pending_recruits) {
+            const auto source =
+                entry.skill_ocr ? (entry.hand ? "skill_and_hand" : "skill_ocr") : (entry.hand ? "hand" : "click");
+            const int elite = entry.target_elite;
+            pending[name] =
+                json::object { { "name_source", std::string(source) },
+                               { "target_elite", elite >= 0 && elite <= 2 ? json::value(elite) : json::value() } };
+        }
+        inventory["pending_recruits"] = std::move(pending);
+    }
+    return inventory;
 }
 
 std::optional<int> asst::AbstractRoguelikeTaskPlugin::sidecar_number(const cv::Mat& image, const Rect& roi)

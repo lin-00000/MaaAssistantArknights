@@ -371,6 +371,7 @@ cv::Mat asst::BattleHelper::get_top_view(const cv::Mat& cam_img, bool side, bool
 bool asst::BattleHelper::update_kills(const cv::Mat& image, const cv::Mat& image_prev)
 {
     BattlefieldMatcher analyzer(image);
+    m_kills_fresh = false;
     analyzer.set_object_of_interest({ .kills = true });
     analyzer.set_image_prev(image_prev);
     if (m_total_kills) {
@@ -382,6 +383,7 @@ bool asst::BattleHelper::update_kills(const cv::Mat& image, const cv::Mat& image
     }
     if (result_opt->kills.status == BattlefieldMatcher::MatchStatus::Success) {
         std::tie(m_kills, m_total_kills) = result_opt->kills.value;
+        m_kills_fresh = true;
     }
     return true;
 }
