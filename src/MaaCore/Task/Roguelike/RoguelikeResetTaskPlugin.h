@@ -13,5 +13,9 @@ public:
 
 protected:
     virtual bool _run() override;
+
+private:
+    bool verify_recruit_panel();
+    mutable bool m_check_panel = false;
 };
 }

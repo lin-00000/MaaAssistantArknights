@@ -624,6 +624,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                                        ? *decision.candidate
                                        : native_slot;
                 const auto actual = recruit_list[index].name == m_clicked_name ? std::optional(index) : std::nullopt;
+                m_config->status().observed.altered_choice = m_click_sent && actual != native_slot;
                 m_config->sidecar.follow_click(decision, "recruit", actual, m_click_sent);
             }
         }
@@ -1031,6 +1032,8 @@ void asst::RoguelikeRecruitTaskPlugin::select_oper(const battle::roguelike::Recr
     m_config->status().opers[oper.name] = { .elite = oper.elite, .level = oper.level };
     if (m_config->sidecar.enabled()) {
         auto& observed = m_config->status().observed;
+        observed.panel_matches = false;
+        observed.altered_choice = false;
         observed.prior_attempt.reset();
         if (m_config->get_theme() == RoguelikeTheme::JieGarden && !oper.name.empty()) {
             if (auto it = observed.pending_recruits.find(oper.name); it != observed.pending_recruits.end()) {

@@ -91,6 +91,8 @@ struct RoguelikeObservedInventory
     void observe_name(const std::string& name, bool from_hand);
     std::string pending_oper;
     std::string recruit_prompt;
+    bool panel_matches = false;
+    bool altered_choice = false;
     std::optional<Purchase> purchase;
     bool squad_prompt = false;
 };

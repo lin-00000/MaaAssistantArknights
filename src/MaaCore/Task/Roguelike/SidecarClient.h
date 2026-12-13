@@ -63,6 +63,7 @@ public:
 
     void reset_run(std::string reason = "restart_without_settlement");
     void confirm_purchase(int paid);
+    void reject_recruit();
     void configure(json::value start);
     void ensure_run_started(bool observed_start = false);
     void sync_observation(json::value state);

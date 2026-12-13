@@ -1,6 +1,12 @@
 #include "RoguelikeResetTaskPlugin.h"
 
+#include "Config/Miscellaneous/BattleDataConfig.h"
+#include "Config/TaskData.h"
+#include "Controller/Controller.h"
+#include "MaaUtils/NoWarningCV.hpp"
 #include "Utils/Logger.hpp"
+#include "Vision/Matcher.h"
+#include "Vision/RegionOCRer.h"
 
 bool asst::RoguelikeResetTaskPlugin::verify(AsstMsg msg, const json::value& details) const
 {
@@ -35,6 +41,14 @@ bool asst::RoguelikeResetTaskPlugin::verify(AsstMsg msg, const json::value& deta
         }
         return false;
     }
+    m_check_panel = false;
+    if (m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active() &&
+        !m_config->status().observed.pending_oper.empty() &&
+        (task_view == "Roguelike@ChooseOperConfirm" || task_view == "StartExplore@Roguelike@ChooseOperConfirm" ||
+         task_view == "Roguelike@EncounterHistoryRecruitConfirm")) {
+        m_check_panel = true;
+        return true;
+    }
     if (task_view == "Roguelike@StartExplore") {
         return true;
     }
@@ -43,8 +57,81 @@ bool asst::RoguelikeResetTaskPlugin::verify(AsstMsg msg, const json::value& deta
     }
 }
 
+bool asst::RoguelikeResetTaskPlugin::verify_recruit_panel()
+{
+    auto& evidence = m_config->status().observed;
+    evidence.panel_matches = false;
+    const auto expected = evidence.pending_oper;
+    const auto find = evidence.pending_recruits.find(expected);
+    if (expected.empty() || find == evidence.pending_recruits.end()) {
+        return true;
+    }
+    const int expected_elite = find->second.target_elite;
+    const auto replacements = Task.get<OcrTaskInfo>("CharsNameOcrReplace");
+    int conflicts = 0;
+    bool panel_present = false;
+    for (int i = 0; i < 3 && !need_exit(); ++i) {
+        if (i != 0) {
+            sleep(120);
+        }
+        const auto image = ctrler()->get_image();
+        panel_present = false;
+        if (image.cols != 1280 || image.rows != 720 || image.channels() != 3) {
+            continue;
+        }
+        Matcher button(image);
+        button.set_task_info("JieGarden@Roguelike@ChooseOperConfirm");
+        if (!button.analyze()) {
+            continue;
+        }
+        panel_present = true;
+        RegionOCRer name(image, Rect { 8, 87, 322, 30 });
+        name.set_replace(replacements->replace_map, replacements->replace_full);
+        name.set_use_raw(true);
+        name.set_bin_threshold(0, 150);
+        name.set_bin_expansion(2);
+        const auto text = name.analyze();
+        const std::string seen = text ? text->text : "";
+        // Current-level glyph only. Never infer an upgrade from the maximum-level glyph to its right.
+        cv::Mat gray;
+        cv::cvtColor(image(cv::Rect(12, 136, 55, 42)), gray, cv::COLOR_BGR2GRAY);
+        const int edges = cv::countNonZero(gray(cv::Rect(0, 0, 55, 41)) < 210);
+        const int lower = cv::countNonZero(gray(cv::Rect(13, 38, 31, 4)) < 210);
+        const int elite = edges >= 245 && edges <= 420 && lower >= 10  ? 2
+                          : edges >= 115 && edges <= 225 && lower <= 4 ? 1
+                                                                       : -1;
+        LogInfo << "Sidecar recruit panel" << expected << expected_elite << "observed" << seen << elite << edges
+                << lower;
+        if (seen == expected && elite >= 1 && elite == expected_elite) {
+            evidence.panel_matches = true;
+            return true;
+        }
+        const bool known_other = !seen.empty() && seen != expected &&
+                                 (BattleData.get_all_oper_names().contains(seen) || seen.starts_with("预备干员"));
+        if (known_other || (seen == expected && expected_elite >= 1 && elite >= 1 && elite != expected_elite)) {
+            ++conflicts;
+        }
+    }
+    // A native card with unreadable text may continue on the native path, but its identity is unverified.
+    // Never commit a known mismatch or an unverified override.
+    if (!need_exit() && panel_present && conflicts == 0 && !evidence.altered_choice) {
+        LogWarn << "Sidecar recruit panel unknown, withholding inventory confirmation";
+        return true;
+    }
+    LogWarn << "Sidecar recruit confirmation stopped" << expected << expected_elite << "conflicts" << conflicts;
+    m_config->sidecar.reject_recruit();
+    m_task_ptr->set_enable(false);
+    auto info = basic_info_with_what("RoguelikeRecruitmentStopped");
+    info["details"]["reason"] = conflicts ? "panel_conflict" : "panel_unverified";
+    callback(AsstMsg::SubTaskExtraInfo, info);
+    return true;
+}
+
 bool asst::RoguelikeResetTaskPlugin::_run()
 {
+    if (m_check_panel) {
+        return verify_recruit_panel();
+    }
     for (const auto& plugin : m_task_ptr->get_plugins()) {
         if (auto ptr = std::dynamic_pointer_cast<AbstractRoguelikeTaskPlugin>(plugin)) {
             ptr->reset_in_run_variables();

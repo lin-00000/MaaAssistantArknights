@@ -319,7 +319,8 @@ void asst::RoguelikeConfig::observe_transition(std::string_view task)
             evidence.purchase.reset();
         }
     }
-    const bool recruited = !evidence.pending_oper.empty() &&
+    const bool bound = get_theme() != RoguelikeTheme::JieGarden || !sidecar.macro_active() || evidence.panel_matches;
+    const bool recruited = bound && !evidence.pending_oper.empty() &&
                            ((evidence.recruit_prompt == "ChooseOperConfirm" && task == "RecruitSkip") ||
                             (evidence.recruit_prompt == "EncounterHistoryRecruitConfirm" &&
                              (task == "EncounterHistoryRecruitSkip" || task == "HistoryRevealVerified")));
@@ -332,9 +333,10 @@ void asst::RoguelikeConfig::observe_transition(std::string_view task)
         }
     }
     if (!evidence.pending_oper.empty() &&
-        (recruited || task == "StageEncounterGiveUpRecruitConfirm" || task == "EncounterHistoryGiveUpConfirm" ||
-         task == "ChooseOperFlag" || task == "DropsFlag" || task == "NextLevel" || task == "QuickFormation" ||
-         task == "StartAction" || task.ends_with("Enter"))) {
+        (recruited || task == "RecruitSkip" || task == "EncounterHistoryRecruitSkip" ||
+         task == "HistoryRevealVerified" || task == "StageEncounterGiveUpRecruitConfirm" ||
+         task == "EncounterHistoryGiveUpConfirm" || task == "ChooseOperFlag" || task == "DropsFlag" ||
+         task == "NextLevel" || task == "QuickFormation" || task == "StartAction" || task.ends_with("Enter"))) {
         if (task == "StageEncounterGiveUpRecruitConfirm" || task == "EncounterHistoryGiveUpConfirm") {
             if (evidence.prior_attempt) {
                 evidence.pending_recruits[evidence.pending_oper] = *evidence.prior_attempt;
@@ -343,6 +345,8 @@ void asst::RoguelikeConfig::observe_transition(std::string_view task)
                 evidence.pending_recruits.erase(evidence.pending_oper);
             }
         }
+        evidence.panel_matches = false;
+        evidence.altered_choice = false;
         evidence.prior_attempt.reset();
         evidence.pending_oper.clear();
         evidence.recruit_prompt.clear();

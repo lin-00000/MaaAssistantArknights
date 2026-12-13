@@ -84,8 +84,11 @@ void SidecarClient::observe_task(std::string_view task, bool recruited)
     const bool entered = (task.starts_with("Stage") && task.ends_with("Enter")) || task == "NextLevel";
     const bool cancelled = task == "StageEncounterGiveUpRecruitConfirm" || task == "EncounterHistoryGiveUpConfirm" ||
                            task == "TraderRandomShoppingCancel";
-    if (recruited || entered || cancelled || task == "DropsFlag" || task == "StageTraderLeave" ||
-        task == "AbandonConfirm" || task == "MissionFailedFlag" || task == "ChooseOperFlag") {
+    if (recruited ||
+        (m_pending_scene == "recruit" &&
+         (task == "RecruitSkip" || task == "EncounterHistoryRecruitSkip" || task == "HistoryRevealVerified")) ||
+        entered || cancelled || task == "DropsFlag" || task == "StageTraderLeave" || task == "AbandonConfirm" ||
+        task == "MissionFailedFlag" || task == "ChooseOperFlag") {
         // A recognized node is evidence of progress, not of which route was taken.
         const bool progressed = task != "AbandonConfirm" && task != "MissionFailedFlag";
         m_pending.successor(
@@ -97,6 +100,13 @@ void SidecarClient::observe_task(std::string_view task, bool recruited)
                         : "selection_unverified");
         m_pending = {};
         m_pending_scene.clear();
+    }
+}
+
+void SidecarClient::reject_recruit()
+{
+    if (m_pending_scene == "recruit") {
+        end_observation("recruit_panel_unverified");
     }
 }
 
