@@ -532,6 +532,7 @@
                         Width="100"
                         Height="50"
                         Margin="5"
+                        AutomationProperties.AutomationId="TaskQueueLinkStart"
                         Command="{s:Action LinkStart}"
                         IsEnabled="{c:Binding 'Run.CanStart and !TaskSettingVisibilities.Guide'}"
                         Visibility="{c:Binding '!Run.Inited or Run.CanStart'}">
@@ -564,6 +565,7 @@
                         Width="100"
                         Height="50"
                         Margin="5"
+                        AutomationProperties.AutomationId="TaskQueueManualStop"
                         Command="{s:Action ManualStop}"
                         Content="{DynamicResource Common.Stop}"
                         IsEnabled="{c:Binding '!Run.Stopping'}"
@@ -573,6 +575,7 @@
                         Width="100"
                         Height="50"
                         Margin="5"
+                        AutomationProperties.AutomationId="TaskQueueWaitAndStop"
                         Command="{s:Action WaitAndStop}"
                         Content="{DynamicResource TaskQueue.WaitAndStop}"
                         Visibility="{c:Binding 'Run.Inited and !Run.Idle and (RoguelikeInCombatAndShowWait and !Waiting)'}" />

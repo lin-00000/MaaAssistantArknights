@@ -7,6 +7,10 @@ on:
         description: Use the original Visual Studio build without compiler caching
         type: boolean
         default: false
+      wpf:
+        description: Also build the v6.23.3 test GUI and its dependency manifests
+        type: boolean
+        default: false
   push:
     branches: [maa-ai-fork, maa-ai-fork-v6.23.3]
 
@@ -28,6 +32,48 @@ jobs:
       - name: Fetch submodules
         shell: bash
         run: bash ./.github/scripts/sync-optional-submodules.sh --init --depth 1 src/MaaUtils 3rdparty/EmulatorExtras
+
+      - name: Check for test GUI changes
+        if: github.ref_name == 'maa-ai-fork-v6.23.3' && github.event_name == 'push'
+        id: gui
+        shell: bash
+        run: |
+          if [[ -n "$(git diff --name-only HEAD^ HEAD -- src/MaaWpfGui)" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up the release SDK for the test GUI
+        if: github.ref_name == 'maa-ai-fork-v6.23.3' && (inputs.wpf || steps.gui.outputs.changed == 'true')
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.302'
+
+      - name: Publish the test GUI
+        if: github.ref_name == 'maa-ai-fork-v6.23.3' && (inputs.wpf || steps.gui.outputs.changed == 'true')
+        id: publish-gui
+        working-directory: src/MaaWpfGui
+        shell: pwsh
+        run: |
+          '{"sdk":{"version":"10.0.302","rollForward":"disable"}}' | Set-Content global.json
+          $out = Join-Path $env:RUNNER_TEMP 'test-gui'
+          dotnet publish MaaWpfGui.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 `
+            -p:Version=6.23.3 -p:AssemblyVersion=6.23.3 -p:FileVersion=6.23.3 -p:InformationalVersion=v6.23.3 -o $out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dll = Get-Item (Join-Path $out 'MAA.dll')
+          if ($dll.VersionInfo.ProductVersion -ne "v6.23.3+$env:GITHUB_SHA") { throw 'Unexpected GUI revision' }
+          foreach ($file in 'MAA.dll', 'MAA.deps.json', 'MAA.runtimeconfig.json') {
+            Get-FileHash -LiteralPath (Join-Path $out $file) -Algorithm SHA256
+          }
+
+      - uses: actions/upload-artifact@v7
+        if: steps.publish-gui.outcome == 'success'
+        with:
+          name: MaaWpfGui-win-x64
+          path: |
+            ${{ runner.temp }}/test-gui/MAA.dll
+            ${{ runner.temp }}/test-gui/MAA.deps.json
+            ${{ runner.temp }}/test-gui/MAA.runtimeconfig.json
+          if-no-files-found: error
 
       - name: Cache MaaDeps
         id: cache-maadeps

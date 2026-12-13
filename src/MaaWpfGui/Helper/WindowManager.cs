@@ -65,6 +65,12 @@ public class WindowManager : Stylet.WindowManager
 
             if (_loadWindowPlacement && GetConfiguration(out WindowPlacement wp))
             {
+                if (_minimizeDirectly)
+                {
+                    // Both WPF and the native placement must avoid activating a minimized startup window.
+                    window.ShowActivated = false;
+                }
+
                 window.SourceInitialized += (s, e) => {
                     bool success = SetWindowPlacement(window, ref wp, minimizeDirectly: _minimizeDirectly);
                     _logger.Information("Whether the window placement was set successfully: {Success}", success);
@@ -165,8 +171,7 @@ public class WindowManager : Stylet.WindowManager
             wp.Length = Marshal.SizeOf(typeof(WindowPlacement));
             wp.Flags = 0;
 
-            // wp.ShowCmd = wp.ShowCmd == SwShowminimized ? SwShownormal : wp.ShowCmd;
-            wp.ShowCmd = !minimizeDirectly || force ? SwShownormal : SwShowminimized;
+            wp.ShowCmd = !minimizeDirectly || force ? SwShownormal : SwShowminnoactive;
             return SetWindowPlacement(window.Handle, ref wp);
         }
         catch
@@ -224,7 +229,7 @@ public class WindowManager : Stylet.WindowManager
     private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
 
     private const int SwShownormal = 1;
-    private const int SwShowminimized = 2;
+    private const int SwShowminnoactive = 7;
 
     #endregion
 }
