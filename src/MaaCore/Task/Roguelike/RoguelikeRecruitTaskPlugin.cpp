@@ -24,6 +24,64 @@ bool recruit_page_visible(const cv::Mat& image)
     flag.set_task_info("JieGarden@Roguelike@ChooseOperFlag");
     return flag.analyze().has_value();
 }
+
+// Match the column immediately left of the target in the original view. A projected
+// position authorizes one scroll only. A click always requires a fresh OCR result.
+using Cards = std::vector<Recruitment>;
+
+const Recruitment* unique_card(const Cards& cards, const std::string& name)
+{
+    const Recruitment* found = nullptr;
+    for (const auto& card : cards) {
+        if (card.name == name) {
+            if (found) {
+                return nullptr;
+            }
+            found = &card;
+        }
+    }
+    return found;
+}
+
+bool same_card(const Recruitment& a, const Recruitment& b)
+{
+    return a.name == b.name && a.elite == b.elite && a.level == b.level && std::abs(a.rect.y - b.rect.y) <= 4;
+}
+
+std::optional<int> left_column_shift(const Cards& original, const Cards& current, const Recruitment& target,
+                                     const Cards* overlap = nullptr)
+{
+    std::optional<int> dx;
+    std::optional<int> first_y;
+    bool different_rows = false;
+    for (const auto& card : original) {
+        if (std::abs(target.rect.x - card.rect.x - 390) > 10) {
+            continue;
+        }
+        if (overlap && !unique_card(*overlap, card.name)) {
+            continue;
+        }
+        const auto* now = unique_card(current, card.name);
+        if (!now) {
+            if (std::ranges::any_of(current, [&](const auto& c) { return c.name == card.name; })) {
+                return std::nullopt;
+            }
+            continue;
+        }
+        const int delta = now->rect.x - card.rect.x;
+        if (!unique_card(original, card.name) || !same_card(card, *now) || (dx && std::abs(delta - *dx) > 6)) {
+            return std::nullopt;
+        }
+        dx = delta;
+        if (!first_y) {
+            first_y = card.rect.y;
+        }
+        else if (std::abs(card.rect.y - *first_y) >= 100) {
+            different_rows = true;
+        }
+    }
+    return different_rows ? dx : std::nullopt;
+}
 }
 
 bool asst::RoguelikeRecruitTaskPlugin::same_recruit_page(const cv::Mat& before, const cv::Mat& current)
@@ -156,6 +214,17 @@ bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& de
 
 bool asst::RoguelikeRecruitTaskPlugin::load_params(const json::value& params)
 {
+    m_resume_check.reset();
+    if (const auto guard = params.find("sidecar_resume_recruit")) {
+        m_resume_check = ResumeCheck {
+            guard->get("name", std::string()),
+            guard->get("elite", -1),
+            guard->get("level", -1),
+            guard->get("hope_cost", -1),
+            guard->get("hope", -1),
+            params.get("starts_count", -1),
+        };
+    }
     m_blackflow_strategy = params.get("blackflow_strategy", std::string());
     return true;
 }
@@ -183,6 +252,15 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     auto mode = m_config->get_mode();
     auto& squad = m_config->get_squad();
     auto difficulty = m_config->get_difficulty();
+
+    const auto* resume = m_resume_check && m_recruit_count == 1 ? &*m_resume_check : nullptr;
+    if (resume && (theme != RoguelikeTheme::JieGarden || mode != RoguelikeMode::Exp || m_initail_recruit ||
+                   !m_config->sidecar.enabled() || !m_config->sidecar.macro_active() || resume->starts != 0 ||
+                   resume->name.empty() ||
+                   resume->elite < 0 || resume->elite > 2 || resume->level <= 0 || resume->cost < 0 ||
+                   resume->hope < resume->cost || m_config->monthly_squad_promotion_target())) {
+        return stop_changed_recruit();
+    }
 
     if (theme == RoguelikeTheme::Sarkaz && mode == RoguelikeMode::Investment) {
         if (squad == "点刺成锭分队") {
@@ -344,6 +422,9 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         if (!analyzer.analyze()) {
             Log.trace(__FUNCTION__, "| Page", i, "recruit list analyse failed");
             // 还没滑动就识别失败，通常是招募界面为空，视为招募成功并退出
+            if (resume) {
+                return stop_changed_recruit();
+            }
             if (i == 0 && !reserve_hope_for_monthly) {
                 return true;
             }
@@ -355,8 +436,9 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         std::unordered_set<std::string> oper_names;
         const auto& oper_list = analyzer.get_result();
         if (guarded) {
+            scanned_cards.views.emplace_back(oper_list);
             for (const auto& card : oper_list) {
-                scanned_cards.emplace(card.name, card.elite, card.level);
+                scanned_cards.identities.emplace(card.name, card.elite, card.level);
             }
         }
         if (reserve_hope_for_monthly) {
@@ -559,6 +641,9 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 
     // 没有候选干员，进入后备逻辑
     if (recruit_list.empty()) {
+        if (resume) {
+            return stop_changed_recruit();
+        }
         Log.trace(__FUNCTION__, "| No oper in recruit list.");
         if (reserve_hope_for_monthly) {
             return true; // 本券没有可选目标，放弃招募，保留晋升希望。
@@ -624,7 +709,9 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                                        ? *decision.candidate
                                        : native_slot;
                 const auto actual = recruit_list[index].name == m_clicked_name ? std::optional(index) : std::nullopt;
-                m_config->status().observed.altered_choice = m_click_sent && actual != native_slot;
+                if (m_click_sent && actual != native_slot) {
+                    m_config->status().observed.require_verified_panel = true;
+                }
                 m_config->sidecar.follow_click(decision, "recruit", actual, m_click_sent);
             }
         }
@@ -650,6 +737,20 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 sidecar_state(current, true).get("hud", "hope", -1) != original_hope) {
                 decision.execution(std::nullopt, false, std::nullopt, "page_or_hope_changed");
                 return stop_changed_recruit();
+            }
+            scanned_cards.hope = original_hope;
+            if (resume) {
+                const auto& identities = scanned_cards.identities;
+                const auto count = std::ranges::count_if(identities, [&](const auto& id) {
+                    return std::get<0>(id) == resume->name;
+                });
+                if (!choice || *choice != native_slot || selected_oper->name != resume->name ||
+                    selected_oper->hope_cost != resume->cost || original_hope != resume->hope ||
+                    count != 1 || !identities.contains({ resume->name, resume->elite, resume->level })) {
+                    decision.execution(std::nullopt, false, std::nullopt, "resume_target_mismatch");
+                    return stop_changed_recruit();
+                }
+                LogInfo << "Recruit resume verified native" << resume->name;
             }
             if (!choice) {
                 Matcher give_up(current);
@@ -766,7 +867,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     const int scan_limit = Task.get("RoguelikeRecruitSwipeMaxTime")->max_times;
     // A return swipe can move only one column. Keep the same bound even on fast returns.
     const int max_views =
-        scanned_cards ? std::max(scan_limit, static_cast<int>((scanned_cards->size() + 3) / 4) + 1) : scan_limit;
+        scanned_cards ? std::max(scan_limit, static_cast<int>((scanned_cards->identities.size() + 3) / 4) + 1) : scan_limit;
     std::unordered_set<std::string> pre_oper_names;
     bool has_been_same = false;
     int i = 0;
@@ -792,6 +893,20 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     guarded_pc_return = scanned_cards && is_rtl && ctrler()->get_controller_type() == ControllerType::Win32 &&
                         ControlFeat::support(ctrler()->support_features(), ControlFeat::PRECISE_SWIPE);
 #endif
+    // Only the native return can correct an overshoot. Never add a second
+    // traversal to an expired proposal's bounded fallback search.
+    const Cards* original_view = nullptr;
+    const Recruitment* original_target = nullptr;
+    if (guarded_pc_return && !proposal && !reverse_on_miss && expected_cost && !first_page_target) {
+        for (const auto& view : scanned_cards->views) {
+            if (std::ranges::any_of(view, [&](const auto& c) { return c.name == char_name; })) {
+                original_view = &view;
+                original_target = unique_card(view, char_name);
+                break;
+            }
+        }
+    }
+    Cards overshoot;
     for (; i != max_views; ++i) {
         if (need_exit()) {
             return false;
@@ -808,7 +923,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             const auto& chars = analyzer.get_result();
             if (scanned_cards) {
                 for (const auto& card : chars) {
-                    if (!scanned_cards->contains({ card.name, card.elite, card.level })) {
+                    if (!scanned_cards->identities.contains({ card.name, card.elite, card.level })) {
                         LogWarn << "Recruit return outside scanned cards" << i << card.name << card.elite << card.level;
                         return stop_changed_recruit();
                     }
@@ -826,6 +941,18 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                 std::mem_fn(&battle::roguelike::Recruitment::name));
             Log.info(__FUNCTION__, "| Oper list:", oper_names);
 
+            if (m_resume_check && m_recruit_count == 1 && it != chars.cend() && !unique_card(chars, char_name)) {
+                return stop_changed_recruit();
+            }
+            if (!overshoot.empty()) {
+                const auto* found = unique_card(chars, char_name);
+                const auto shift = left_column_shift(*original_view, chars, *original_target, &overshoot);
+                if (!found || !same_card(*original_target, *found) || !shift ||
+                    std::abs(found->rect.x - original_target->rect.x - *shift) > 6) {
+                    LogWarn << "Recruit correction lost target or anchors";
+                    return stop_changed_recruit();
+                }
+            }
             if (it != chars.cend()) {
                 if (expected_cost) {
                     const auto current_cost = sidecar_number(image, it->flag_rect.move({ 39, -4, 36, 24 }));
@@ -833,6 +960,14 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                     if (current_cost != expected_cost || (*expected_cost > 0 && *expected_cost > hope)) {
                         LogWarn << __FUNCTION__ << "Recruit cost or hope changed before selection" << char_name;
                         return scanned_cards ? stop_changed_recruit() : false;
+                    }
+                    if (!overshoot.empty() || (m_resume_check && m_recruit_count == 1)) {
+                        const auto current = ctrler()->get_image();
+                        if (!scanned_cards || hope < 0 || hope != scanned_cards->hope ||
+                            !same_recruit_page(image, current) ||
+                            sidecar_state(current, true).get("hud", "hope", -1) != hope || need_exit()) {
+                            return stop_changed_recruit();
+                        }
                     }
                 }
                 if (expired()) {
@@ -861,8 +996,33 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                 }
                 else {
                     select_oper(*it);
+                    if (m_click_sent && (!overshoot.empty() || (m_resume_check && m_recruit_count == 1))) {
+                        m_config->status().observed.require_verified_panel = true;
+                    }
                 }
                 return true;
+            }
+            if (original_target && i > 0 && i + 1 < max_views) {
+                const auto offset = left_column_shift(*original_view, chars, *original_target);
+                // A one-column overshoot exposes the target's left neighbours on
+                // the right. Do not turn around on mere lack of movement.
+                if (offset && *offset >= 300 && *offset <= 480 && original_target->rect.x + *offset >= 1350) {
+                    const auto current = ctrler()->get_image();
+                    if (!same_recruit_page(image, current) || scanned_cards->hope < 0 ||
+                        sidecar_state(current, true).get("hud", "hope", -1) != scanned_cards->hope ||
+                        *expected_cost > scanned_cards->hope || need_exit()) {
+                        return stop_changed_recruit();
+                    }
+                    LogTrace << "Guarded PC recruit correction" << *offset;
+                    const Point start { 990, 280 };
+                    const Point end { start.x - *offset, start.y };
+                    if (!ctrler()->swipe(start, end, 550, SwipeExtraDirection::None, 1.5, 0.0) ||
+                        !sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay)) {
+                        return stop_changed_recruit();
+                    }
+                    overshoot = chars;
+                    continue;
+                }
             }
             if (pre_oper_names == oper_names) {
                 if (has_been_same) {
@@ -1041,7 +1201,7 @@ void asst::RoguelikeRecruitTaskPlugin::select_oper(const battle::roguelike::Recr
     if (m_config->sidecar.enabled()) {
         auto& observed = m_config->status().observed;
         observed.panel_matches = false;
-        observed.altered_choice = false;
+        observed.require_verified_panel = false;
         observed.prior_attempt.reset();
         if (m_config->get_theme() == RoguelikeTheme::JieGarden && !oper.name.empty()) {
             if (auto it = observed.pending_recruits.find(oper.name); it != observed.pending_recruits.end()) {

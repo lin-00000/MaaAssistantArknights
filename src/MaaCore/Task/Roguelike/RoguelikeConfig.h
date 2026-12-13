@@ -92,7 +92,7 @@ struct RoguelikeObservedInventory
     std::string pending_oper;
     std::string recruit_prompt;
     bool panel_matches = false;
-    bool altered_choice = false;
+    bool require_verified_panel = false;
     std::optional<Purchase> purchase;
     bool squad_prompt = false;
 };

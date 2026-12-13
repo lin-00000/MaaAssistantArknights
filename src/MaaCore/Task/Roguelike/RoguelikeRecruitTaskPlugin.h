@@ -37,7 +37,24 @@ protected:
     bool slowly_swipe(bool to_left, int swipe_dist = 500, bool alternate_anchor = false, bool checked_return = false);
 
 private:
-    using ScannedCards = std::set<std::tuple<std::string, int, int>>;
+    using CardView = std::vector<battle::roguelike::Recruitment>;
+    struct ScannedCards
+    {
+        std::set<std::tuple<std::string, int, int>> identities;
+        std::vector<CardView> views;
+        int hope = -1;
+    };
+    // A resume constraint may veto the native pick. It must never supply a pick.
+    struct ResumeCheck
+    {
+        std::string name;
+        int elite;
+        int level;
+        int cost;
+        int hope;
+        int starts;
+    };
+    std::optional<ResumeCheck> m_resume_check;
 
     struct RecruitOverride
     {

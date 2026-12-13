@@ -114,7 +114,7 @@ bool asst::RoguelikeResetTaskPlugin::verify_recruit_panel()
     }
     // A native card with unreadable text may continue on the native path, but its identity is unverified.
     // Never commit a known mismatch or an unverified override.
-    if (!need_exit() && panel_present && conflicts == 0 && !evidence.altered_choice) {
+    if (!need_exit() && panel_present && conflicts == 0 && !evidence.require_verified_panel) {
         LogWarn << "Sidecar recruit panel unknown, withholding inventory confirmation";
         return true;
     }

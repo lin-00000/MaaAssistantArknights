@@ -346,7 +346,7 @@ void asst::RoguelikeConfig::observe_transition(std::string_view task)
             }
         }
         evidence.panel_matches = false;
-        evidence.altered_choice = false;
+        evidence.require_verified_panel = false;
         evidence.prior_attempt.reset();
         evidence.pending_oper.clear();
         evidence.recruit_prompt.clear();
