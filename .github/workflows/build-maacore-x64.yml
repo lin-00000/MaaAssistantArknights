@@ -16,6 +16,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-2025-vs2026
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,14 +53,11 @@ jobs:
 
       # Ninja invokes cl once per translation unit. Embed debug information in
       # each object so independent cache entries never share a compiler PDB.
-      - name: Build MaaCore with cached MSVC objects
+      - name: Configure Ninja for MSVC
         if: steps.compiler-cache.outcome == 'success'
-        id: cached
+        id: ninja
         continue-on-error: true
         shell: cmd
-        env:
-          SCCACHE_GHA_ENABLED: "true"
-          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
           if not defined VSROOT exit /b 1
@@ -68,20 +68,37 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
             -DMAADEPS_TRIPLET=maa-x64-windows -DMAA_HASH_VERSION=${{ github.sha }} ^
             -DBUILD_WPF_GUI=OFF -DBUILD_DEBUG_DEMO=OFF -DBUILD_RESOURCE_UPDATER=OFF || exit /b 1
-          pwsh -NoProfile -File .github\scripts\maacore-priority.ps1
-          if errorlevel 1 (
-            echo priority_failed=true>> "%GITHUB_OUTPUT%"
-            exit /b 1
-          )
+          echo MAA_VSROOT=%VSROOT%>> "%GITHUB_ENV%"
+
+      - name: Check changed MaaCore sources first
+        if: steps.ninja.outcome == 'success'
+        shell: cmd
+        run: |
+          call "%MAA_VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          pwsh -NoProfile -File .github\scripts\maacore-priority.ps1 || exit /b 1
+
+      - name: Build MaaCore with cached MSVC objects
+        if: steps.ninja.outcome == 'success'
+        id: cached
+        continue-on-error: true
+        shell: cmd
+        run: |
+          call "%MAA_VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           cmake --build cached-build --config RelWithDebInfo --target MaaCore --parallel %NUMBER_OF_PROCESSORS%
           set "BUILD_EXIT=%ERRORLEVEL%"
-          sccache --show-stats
+          sccache --show-stats > "%RUNNER_TEMP%\maa-compiler.txt"
+          type "%RUNNER_TEMP%\maa-compiler.txt"
           if not "%BUILD_EXIT%" == "0" exit /b %BUILD_EXIT%
           if not exist cached-build\bin\RelWithDebInfo\MaaCore.dll exit /b 1
 
-      - name: Stop on priority compile errors
-        if: steps.cached.outputs.priority_failed == 'true'
-        run: exit 1
+      - name: Report compiler reuse
+        if: steps.cached.outcome == 'success'
+        shell: pwsh
+        run: |
+          "### MaaCore compiler reuse" >> $env:GITHUB_STEP_SUMMARY
+          Get-Content "$env:RUNNER_TEMP/maa-compiler.txt" |
+            Where-Object { $_ -match '^(Compile requests|Cache hits|Cache misses|Compilations|Cache errors)\s+\d' } |
+            ForEach-Object { "    $_" } >> $env:GITHUB_STEP_SUMMARY
 
       - name: Configure MaaCore
         if: steps.cached.outcome != 'success'
