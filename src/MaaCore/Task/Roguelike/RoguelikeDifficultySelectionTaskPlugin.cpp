@@ -153,7 +153,9 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::select_difficulty(const int d
         picker.set_task_info(theme + "@Roguelike@ChooseDifficulty");
         OCRer confirm(image);
         confirm.set_task_info(theme + "@Roguelike@ChooseDifficultyConfirm");
-        if (!picker.analyze() || !confirm.analyze()) {
+        Matcher home(image);
+        home.set_task_info(theme + "@Roguelike@StartExplore");
+        if (!picker.analyze() || home.analyze() || !confirm.analyze()) {
             return false;
         }
     }
@@ -252,6 +254,11 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::confirm_jie_garden_difficulty
         if (image.empty() || m_current_difficulty < 0) {
             return std::nullopt;
         }
+        Matcher home(image);
+        home.set_task_info(start);
+        if (home.analyze()) {
+            return std::nullopt; // A composite or transitional frame cannot justify a selection.
+        }
         Matcher button(image);
         button.set_task_info(select);
         const auto match = button.analyze();
@@ -300,7 +307,7 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::confirm_jie_garden_difficulty
         }
         LogInfo << "Sidecar difficulty confirmation input" << attempt << m_current_difficulty;
         bool seen_home = false;
-        bool same_picker = false;
+        int verified_picker_frames = 0;
         for (int step = 0; step < 6 || (step == 6 && seen_home); ++step) {
             if (!sleep(step == 0 ? 500 : (seen_home ? 120 : 400))) {
                 return false;
@@ -322,10 +329,10 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::confirm_jie_garden_difficulty
                 if (!current || !same_position(*current, *button)) {
                     return false;
                 }
-                same_picker = true;
+                ++verified_picker_frames;
             }
         }
-        if (seen_home || !same_picker) {
+        if (seen_home || verified_picker_frames != 2) {
             return false;
         }
     }
