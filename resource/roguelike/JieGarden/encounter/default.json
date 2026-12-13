@@ -77,7 +77,8 @@
         {
             "name": "相会-收藏品选择",
             "option_num": 3,
-            "choose": 2
+            "choose": 2,
+            "fallback_choices": [[4, 2]]
         },
         {
             "name": "老贼羽",

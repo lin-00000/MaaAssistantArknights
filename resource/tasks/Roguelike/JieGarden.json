@@ -514,7 +514,8 @@
             "JieGarden@Roguelike@StageTraderLeave",
             "JieGarden@Roguelike@CloseEvent",
             "JieGarden@Roguelike@RecruitOther",
-            "JieGarden@Roguelike@DropsBoskyCandle"
+            "JieGarden@Roguelike@DropsBoskyCandle",
+            "JieGarden@Roguelike@XianghuiStory"
         ]
     },
     "JieGarden@Roguelike@DropsFlag_mode1": {
@@ -529,8 +530,61 @@
             "JieGarden@Roguelike@StageTraderLeave",
             "JieGarden@Roguelike@CloseEvent",
             "JieGarden@Roguelike@RecruitOther",
-            "JieGarden@Roguelike@DropsBoskyCandle"
+            "JieGarden@Roguelike@DropsBoskyCandle",
+            "JieGarden@Roguelike@XianghuiStory"
         ]
+    },
+    "JieGarden@Roguelike@XianghuiStory": {
+        "Doc": "相会投钱后遗留的单项奖励页。先核实正文和标题，避免与首访选项混淆。",
+        "algorithm": "OcrDetect",
+        "text": ["信物一动不动"],
+        "roi": [133, 522, 700, 51],
+        "next": ["JieGarden@Roguelike@XianghuiTitle"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@XianghuiTitle": {
+        "algorithm": "OcrDetect",
+        "text": ["相会"],
+        "fullMatch": true,
+        "roi": [140, 482, 65, 44],
+        "next": ["JieGarden@Roguelike@XianghuiReward"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@XianghuiReward": {
+        "algorithm": "OcrDetect",
+        "text": ["获得8源石锭"],
+        "fullMatch": true,
+        "roi": [872, 343, 265, 75],
+        "action": "ClickSelf",
+        "next": ["JieGarden@Roguelike@XianghuiMap", "JieGarden@Roguelike@XianghuiSelectedStory"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@XianghuiSelectedStory": {
+        "baseTask": "JieGarden@Roguelike@XianghuiStory",
+        "next": ["JieGarden@Roguelike@XianghuiSelectedTitle"]
+    },
+    "JieGarden@Roguelike@XianghuiSelectedTitle": {
+        "baseTask": "JieGarden@Roguelike@XianghuiTitle",
+        "next": ["JieGarden@Roguelike@XianghuiSelectedReward"]
+    },
+    "JieGarden@Roguelike@XianghuiSelectedReward": {
+        "baseTask": "JieGarden@Roguelike@XianghuiReward",
+        "action": "DoNothing",
+        "roi": [696, 343, 195, 77],
+        "next": ["JieGarden@Roguelike@XianghuiConfirm"]
+    },
+    "JieGarden@Roguelike@XianghuiConfirm": {
+        "baseTask": "JieGarden@Roguelike@EncounterHistoryOptionConfirm",
+        "template": "JieGarden@Roguelike@StageEncounterLeaveConfirm.png",
+        "roi": [1096, 296, 184, 96],
+        "next": ["JieGarden@Roguelike@XianghuiMap"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@XianghuiMap": {
+        "baseTask": "JieGarden@Roguelike@EncounterContinuationMap",
+        "template": "Roguelike@TutorialButton.png",
+        "next": ["JieGarden@Roguelike@Stages"],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@DropsBoskyCandle": {
         "Doc": "After a cold recruit resume, restore the mode-specific strategy only on a verified Bosky Passage map.",
