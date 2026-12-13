@@ -23,6 +23,45 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_page_visible(const cv::Mat& image
     return flag.analyze().has_value();
 }
 
+bool asst::RoguelikeRecruitTaskPlugin::recruit_price_visible(const cv::Mat& image, bool first_column)
+{
+    Matcher price(image);
+    price.set_task_info("RoguelikeRecruitOcrFlag");
+    if (first_column) {
+        // The price icon in the first fully aligned column starts at x=613 on a 1280-wide capture.
+        price.set_roi({ 597, 110, 68, 500 });
+    }
+    return price.analyze().has_value();
+}
+
+bool asst::RoguelikeRecruitTaskPlugin::recenter_recruit_list(const cv::Mat& image, RecruitCheck* check)
+{
+    // A price icon can survive the level filter even when none of the cards can be recruited.
+    // Only retry on a stationary voucher. Never use the first scan's coordinates as an input target.
+    if (!recruit_price_visible(image) || need_exit()) {
+        return false;
+    }
+    const int hope = sidecar_state(image, true).get("hud", "hope", -1);
+    if (hope < 0 || (check && check->hope != hope)) {
+        return false;
+    }
+    const auto current = ctrler()->get_image();
+    const cv::Rect pane(395, 75, 875, 545);
+    const cv::Rect hud(550, 20, 172, 27);
+    if (current.size() != image.size() || current.type() != image.type() || !recruit_page_visible(current) ||
+        current.cols < pane.br().x || current.rows < pane.br().y ||
+        cv::norm(image(pane), current(pane), cv::NORM_L1) > 2.0 * pane.area() * image.channels() ||
+        cv::norm(image(hud), current(hud), cv::NORM_INF) > 3 || need_exit()) {
+        return false;
+    }
+    if (check && check->proposal && check->proposal->expired()) {
+        check->expired = true;
+        return false;
+    }
+    LogInfo << "Recruit list recenter from interior";
+    return ProcessTask(*this, { "JieGarden@Roguelike@RecruitRecenter" }).run();
+}
+
 bool asst::RoguelikeRecruitTaskPlugin::same_recruit_page(const cv::Mat& before, const cv::Mat& current)
 {
     if (!recruit_page_visible(before) || !recruit_page_visible(current) || before.size() != current.size()) {
@@ -271,6 +310,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     swipe_to_the_left_of_operlist();
 
     const bool guarded = theme == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active();
+    RecruitPages scanned_pages;
     bool temp_recruit_exist = false; // 检测是否存在临时招募
     auto image = ctrler()->get_image();
     Matcher temp_recruit_analyzer(image);
@@ -288,7 +328,27 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             return stop_changed_recruit();
         }
         RoguelikeRecruitImageAnalyzer analyzer(image);
-        if (!analyzer.analyze()) {
+        bool readable = analyzer.analyze();
+        if (guarded && !readable && i == 0 && recruit_price_visible(image) && !recruit_price_visible(image, true)) {
+            // A previous session may have stopped at the unaffordable tail. A failed reset is not an empty voucher.
+            for (int attempt = 0; attempt < 2 && !recruit_price_visible(image, true); ++attempt) {
+                if (!recenter_recruit_list(image, nullptr)) {
+                    return stop_changed_recruit();
+                }
+                image = ctrler()->get_image();
+                if (need_exit() || !recruit_page_visible(image)) {
+                    return stop_changed_recruit();
+                }
+            }
+            if (!recruit_price_visible(image, true)) {
+                return stop_changed_recruit();
+            }
+            temp_recruit_analyzer.set_image(image);
+            temp_recruit_exist = temp_recruit_analyzer.analyze().has_value();
+            analyzer.set_image(image);
+            readable = analyzer.analyze();
+        }
+        if (!readable) {
             Log.trace(__FUNCTION__, "| Page", i, "recruit list analyse failed");
             // 还没滑动就识别失败，通常是招募界面为空，视为招募成功并退出
             if (i == 0 && !reserve_hope_for_monthly) {
@@ -300,6 +360,12 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 
         std::unordered_set<std::string> oper_names;
         const auto& oper_list = analyzer.get_result();
+        if (guarded) {
+            for (const auto& card : oper_list) {
+                auto page = scanned_pages.try_emplace(card.name, i, i).first;
+                page->second.second = i;
+            }
+        }
         if (reserve_hope_for_monthly) {
             const auto promotion = std::ranges::find_if(oper_list, [&](const auto& oper) {
                 return oper.name == *monthly_promotion_target && oper.elite == 2;
@@ -635,7 +701,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 
     m_clicked_name.clear();
     m_click_sent = false;
-    RecruitCheck check { *selected_oper, hope, selected_oper == native ? nullptr : &decision };
+    RecruitCheck check { *selected_oper, hope, selected_oper == native ? nullptr : &decision, scanned_pages };
     bool ok = recruit_appointed_char(char_name, is_rtl, guarded ? &check : nullptr);
     if (!ok && check.expired && !need_exit() && m_clicked_name.empty()) {
         // Only before input. Re-enter the stock locator once for MAA's own choice.
@@ -643,7 +709,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         if (i != 0) {
             swipe_to_the_left_of_operlist(i + 1);
         }
-        RecruitCheck fallback { *native, hope, nullptr };
+        RecruitCheck fallback { *native, hope, nullptr, scanned_pages };
         ok = recruit_appointed_char(native->name, false, &fallback);
         selected_oper = native;
     }
@@ -786,6 +852,8 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     int SwipeTimes = Task.get("RoguelikeRecruitSwipeMaxTime")->max_times;
     std::unordered_set<std::string> pre_oper_names;
     bool has_been_same = false;
+    int recenter_count = 0;
+    std::unordered_map<std::string, Point> previous_positions;
     int i = 0;
     // 是否凹直升
     bool start_with_elite_two = m_config->get_start_with_elite_two();
@@ -809,6 +877,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         RoguelikeRecruitImageAnalyzer analyzer(image);
 
         int max_oper_x = 700;
+        bool recenter = false;
         // 只处理识别成功的情况，失败(无任何结果)时继续滑动
         if (analyzer.analyze()) {
             const auto& chars = analyzer.get_result();
@@ -855,13 +924,44 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                 }
                 return true;
             }
-            if (pre_oper_names == oper_names) {
+            bool stationary = pre_oper_names == oper_names;
+            if (check) {
+                // Identical names can still be moving. Use the positions only to detect a stalled gesture.
+                for (const auto& card : chars) {
+                    const auto prev = previous_positions.find(card.name);
+                    if (prev == previous_positions.end() || std::abs(prev->second.x - card.flag_rect.x) >= 20 ||
+                        std::abs(prev->second.y - card.flag_rect.y) >= 5) {
+                        stationary = false;
+                    }
+                    previous_positions[card.name] = { card.flag_rect.x, card.flag_rect.y };
+                }
+                // A fast return can skip past the target. Change direction only on unambiguous known neighbours.
+                bool earlier = false;
+                bool later = false;
+                bool overlap = false;
+                for (const auto& name : oper_names) {
+                    const auto known = check->pages.find(name);
+                    if (known == check->pages.end()) {
+                        continue;
+                    }
+                    const auto [first, last] = known->second;
+                    earlier |= last < check->target.page_index;
+                    later |= first > check->target.page_index;
+                    overlap |= first <= check->target.page_index && last >= check->target.page_index;
+                }
+                if (!overlap && earlier != later && is_rtl != later) {
+                    LogInfo << "Recruit list direction corrected from visible cards" << char_name << later;
+                    is_rtl = later;
+                }
+            }
+            if (stationary) {
                 if (has_been_same) {
                     Log.trace(__FUNCTION__, "| Oper list not changed for three times, stop swiping");
                     break;
                 }
                 else {
                     has_been_same = true;
+                    recenter = check && is_rtl;
                 }
             }
             else {
@@ -869,9 +969,22 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                 pre_oper_names = std::move(oper_names);
             }
         }
+        else if (check) {
+            // No selectable cards on a page with price icons. Moving farther into the tail cannot find our target.
+            recenter = true;
+            has_been_same = false;
+            pre_oper_names.clear();
+        }
 
         if (i == SwipeTimes) {
             break;
+        }
+        if (recenter) {
+            if (recenter_count >= 2 || !recenter_recruit_list(image, check)) {
+                return false;
+            }
+            ++recenter_count;
+            continue;
         }
         // 没识别到目标干员，可能不在这一页，继续划动
         if (is_rtl) {

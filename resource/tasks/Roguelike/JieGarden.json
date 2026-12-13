@@ -76,6 +76,14 @@
         "template": "JieGarden@Roguelike@ChooseOperConfirm.png",
         "roi": [1031, 606, 249, 114]
     },
+    "JieGarden@Roguelike@RecruitRecenter": {
+        "Doc": "招募卡列回找停滞时，从列表内部快速向右拖动一次，待惯性停止后重新定位。",
+        "baseTask": "RoguelikeRecruitOperListSwipeToTheLeft",
+        "specificRect": [650, 344, 10, 10],
+        "rectMove": [1130, 344, 10, 10],
+        "postDelay": 1800,
+        "next": []
+    },
     "JieGarden@Roguelike@ClickRemainingCandleFlame": {
         "action": "ClickSelf",
         "postDelay": 500,

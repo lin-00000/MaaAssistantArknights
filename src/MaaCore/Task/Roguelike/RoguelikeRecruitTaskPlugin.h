@@ -48,14 +48,20 @@ private:
     //   char_name: 干员名称
     //   is_rtl: 滑动方向 (true: 从右向左; false: 从左向右，需要先滑动到最左侧)
     // 返回值: 招募结果 (true: 成功; false: 失败)
+    // First and last scan page on which each readable card appeared. These are direction hints only.
+    using RecruitPages = std::unordered_map<std::string, std::pair<int, int>>;
+
     struct RecruitCheck
     {
         const RoguelikeRecruitInfo& target;
         int hope;
         const SidecarClient::MacroDecision* proposal;
+        const RecruitPages& pages;
         bool expired = false;
     };
 
+    static bool recruit_price_visible(const cv::Mat& image, bool first_column = false);
+    bool recenter_recruit_list(const cv::Mat& image, RecruitCheck* check);
     bool recruit_appointed_char(const std::string& char_name, bool is_rtl = false, RecruitCheck* check = nullptr);
     std::optional<battle::roguelike::Recruitment> stable_recruit_target(
         const cv::Mat& image,
