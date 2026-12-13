@@ -756,6 +756,11 @@ public:
 private:
     friend class MAA_NS::SingletonHolder<Logger>;
 
+    // Keep revision and time macros out of every translation unit including this header.
+    static const char* build_version() noexcept;
+    static const char* build_date() noexcept;
+    static const char* build_time() noexcept;
+
     Logger() :
         m_directory(UserDir.get()),
         m_buff(nullptr),
@@ -847,8 +852,8 @@ private:
     {
         trace("-----------------------------");
         trace("MaaCore Process Start");
-        trace("Version", MAA_VERSION);
-        trace("Built at", __DATE__, __TIME__);
+        trace("Version", build_version());
+        trace("Built at", build_date(), build_time());
         trace("User Dir", m_directory);
         trace("-----------------------------");
         if (std::filesystem::exists("DEBUG.txt")) {
@@ -915,8 +920,8 @@ private:
             const auto& er = *pExceptionInfo->ExceptionRecord;
             auto& logger = Logger::get_instance();
             logger.error("=== UNHANDLED EXCEPTION ===");
-            logger.error("Version", MAA_VERSION);
-            logger.error("Built at", __DATE__, __TIME__);
+            logger.error("Version", build_version());
+            logger.error("Built at", build_date(), build_time());
             logger.error("User Dir", UserDir.get());
             logger.error("ExceptionCode", std::format("{:#010x}", static_cast<unsigned>(er.ExceptionCode)));
             logger.error("ExceptionAddress", er.ExceptionAddress);
@@ -1081,8 +1086,8 @@ private:
             }
 
             logger.error("=== FATAL ERROR ===");
-            logger.error("Version", MAA_VERSION);
-            logger.error("Built at", __DATE__, __TIME__);
+            logger.error("Version", build_version());
+            logger.error("Built at", build_date(), build_time());
             logger.error("User Dir", UserDir.get());
             logger.error("Unhandled exception caught:", exception_info);
 #ifdef __ANDROID__
