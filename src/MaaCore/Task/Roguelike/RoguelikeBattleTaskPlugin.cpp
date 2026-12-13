@@ -14,6 +14,7 @@
 #include "Controller/Controller.h"
 #include "Task/ProcessTask.h"
 #include "Utils/Logger.hpp"
+#include "Vision/Matcher.h"
 #include "Vision/RegionOCRer.h"
 
 using namespace asst::battle;
@@ -73,10 +74,48 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
     m_probe.started = m_probe.last_progress = BattleProbe::Clock::now();
     bool timeout = false;
     auto start_time = std::chrono::steady_clock::now();
+    auto normal_speed = m_config->get_theme() == RoguelikeTheme::JieGarden
+                            ? Task.get<MatchTaskInfo>("JieGarden@Roguelike@BattleNormalSpeed")
+                            : nullptr;
+    auto speed_check = start_time + 2s;
+    bool saw_normal_speed = false;
     cv::Mat image, image_prev;
     while (!need_exit()) {
-        // 不在战斗场景，且已使用过了干员，说明已经打完了，就结束循环
         image = ctrler()->get_image();
+        // 倍速是切换按钮。只在开局两次明确识别到运行中的 1X 时补一次，未知状态不操作。
+        if (normal_speed) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= start_time + 8s) {
+                normal_speed.reset();
+            }
+            else if (now >= speed_check) {
+                const bool fast = !image.empty() && check_in_speedup(image);
+                bool normal = false;
+                if (!image.empty() && !fast) {
+                    Matcher matcher(image);
+                    matcher.set_task_info(normal_speed);
+                    normal = matcher.analyze().has_value() && check_pause_button(image);
+                }
+                Log.info("JieGarden speed check", fast ? "2x" : normal ? "1x" : "unknown");
+                if (!normal) {
+                    normal_speed.reset();
+                }
+                else if (saw_normal_speed) {
+                    normal_speed.reset();
+                    if (need_exit()) {
+                        break;
+                    }
+                    Log.info("JieGarden retry native speed_up");
+                    speed_up();
+                    continue;
+                }
+                else {
+                    saw_normal_speed = true;
+                    speed_check = now + 300ms;
+                }
+            }
+        }
+        // 不在战斗场景，且已使用过了干员，说明已经打完了，就结束循环
         if (!do_once(image, image_prev) && !m_first_deploy) {
             break;
         }

@@ -1438,8 +1438,14 @@
         ],
         "onErrorNext": ["JieGarden@Roguelike@ExitThenAbandon"]
     },
+    "JieGarden@Roguelike@BattleNormalSpeed": {
+        "template": "BattleSpeedUp.png",
+        "roi": [1060, 20, 80, 70],
+        "templThreshold": 0.9
+    },
     "JieGarden@Roguelike@StartExplore": {
-        "roi": [1001, 524, 273, 196]
+        "roi": [1001, 524, 273, 196],
+        "postDelay": 2800
     },
     "JieGarden@Roguelike@StartExplore-EnterCheck": {
         "template": "JieGarden@Roguelike@StartExplore.png",
