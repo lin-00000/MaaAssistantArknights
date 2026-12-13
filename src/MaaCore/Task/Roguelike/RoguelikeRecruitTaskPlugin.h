@@ -62,6 +62,8 @@ private:
 
     inline static const std::string GuardedRecruitFlag = "JieGarden@Roguelike@RecruitOcrFlag";
     static bool recruit_price_visible(const cv::Mat& image, bool first_column = false);
+    static bool
+        same_recruit_rank(const cv::Mat& frame, const cv::Mat& sample, const battle::roguelike::Recruitment& card);
     std::optional<int> verified_recruit_swipe_hope(const cv::Mat& image, RecruitCheck* check);
     bool recenter_recruit_list(const cv::Mat& image, RecruitCheck* check);
     bool recruit_appointed_char(const std::string& char_name, bool is_rtl = false, RecruitCheck* check = nullptr);

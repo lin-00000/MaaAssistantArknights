@@ -791,6 +791,66 @@ bool asst::RoguelikeRecruitTaskPlugin::lazy_recruit()
     return true;
 }
 
+bool asst::RoguelikeRecruitTaskPlugin::same_recruit_rank(
+    const cv::Mat& frame,
+    const cv::Mat& sample,
+    const battle::roguelike::Recruitment& card)
+{
+    const auto icon = card.rect.move(Task.get("RoguelikeRecruitElite1")->rect_move);
+    const auto level = card.rect.move(Task.get("RoguelikeRecruitLevel")->rect_move);
+    const auto rank_roi = make_rect<cv::Rect>(icon);
+    const auto level_roi = make_rect<cv::Rect>(level);
+    const Rect bounds(0, 0, frame.cols, frame.rows);
+    if (frame.size() != sample.size() || frame.type() != sample.type() || rank_roi.empty() || level_roi.empty() ||
+        !bounds.include(icon) || !bounds.include(level)) {
+        return false;
+    }
+    if (cv::norm(frame(rank_roi), sample(rank_roi), cv::NORM_INF) <= 3 &&
+        cv::norm(frame(level_roi), sample(level_roi), cv::NORM_INF) <= 3) {
+        return true;
+    }
+    // The orange promotion glow spills into both boxes on a stationary elite-two card.
+    // Compare exactly the channel used by match_level. No OCR runs after the final capture.
+    if (card.elite != 2 || card.level <= 0 || frame.depth() != CV_8U || frame.channels() < 3) {
+        return false;
+    }
+    cv::Mat before, after;
+    cv::extractChannel(frame(level_roi), before, 0);
+    cv::extractChannel(sample(level_roi), after, 0);
+    if (cv::norm(before, after, cv::NORM_INF) > 3) {
+        return false;
+    }
+    // Retain bright strokes common to all channels. Require the original elite-two template
+    // at exactly the same position as well, so a missing or replaced icon cannot pass.
+    const auto strokes = [](const cv::Mat& image) {
+        cv::Mat white, channel;
+        cv::extractChannel(image, white, 0);
+        for (int i = 1; i < 3; ++i) {
+            cv::extractChannel(image, channel, i);
+            cv::min(white, channel, white);
+        }
+        cv::subtract(white, cv::Scalar(128), white);
+        return white;
+    };
+    const auto reference = strokes(frame(rank_roi));
+    if (!cv::countNonZero(reference) || cv::norm(reference, strokes(sample(rank_roi)), cv::NORM_INF) > 3) {
+        return false;
+    }
+    const auto badge = [&](const cv::Mat& image) {
+        Matcher matcher(image);
+        matcher.set_task_info("RoguelikeRecruitElite2");
+        matcher.set_roi(icon);
+        return matcher.analyze();
+    };
+    const auto original = badge(frame);
+    const auto current = badge(sample);
+    if (!original || !current || original->rect != current->rect) {
+        return false;
+    }
+    LogTrace << "Recruit elite-two badge rechecked" << card.name << current->rect;
+    return true;
+}
+
 std::optional<asst::battle::roguelike::Recruitment> asst::RoguelikeRecruitTaskPlugin::stable_recruit_target(
     const cv::Mat& image,
     const std::vector<battle::roguelike::Recruitment>& cards,
@@ -854,9 +914,8 @@ std::optional<asst::battle::roguelike::Recruitment> asst::RoguelikeRecruitTaskPl
                        area.br().y > sample.rows || cv::norm(frame(area), sample(area), cv::NORM_INF) > 3;
             };
             return cv::norm(frame(pane), sample(pane), cv::NORM_L1) > pane.area() * frame.channels() ||
-                   moved(it->rect) || moved(it->rect.move(Task.get("RoguelikeRecruitElite1")->rect_move)) ||
-                   moved(it->rect.move(Task.get("RoguelikeRecruitLevel")->rect_move)) ||
-                   moved(it->flag_rect.move({ 39, -4, 36, 24 })) || moved({ 550, 20, 172, 27 });
+                   moved(it->rect) || moved(it->flag_rect.move({ 39, -4, 36, 24 })) || moved({ 550, 20, 172, 27 }) ||
+                   !same_recruit_rank(frame, sample, *it);
         };
         if (changed(latest)) {
             LogInfo << "Recruit list still moving" << expected.name << pass;
