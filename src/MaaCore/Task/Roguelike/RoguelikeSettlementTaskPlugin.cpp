@@ -1,5 +1,6 @@
 #include "RoguelikeSettlementTaskPlugin.h"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <string_view>
@@ -10,6 +11,7 @@
 #include "MaaUtils/ImageIo.h"
 #include "Utils/DebugImageHelper.hpp"
 #include "Vision/Matcher.h"
+#include "Vision/OCRer.h"
 #include "Vision/RegionOCRer.h"
 
 namespace
@@ -262,12 +264,28 @@ bool asst::RoguelikeSettlementTaskPlugin::get_settlement_info(json::value& info,
 bool asst::RoguelikeSettlementTaskPlugin::wait_for_jie_garden_defeat()
 {
     using Clock = std::chrono::steady_clock;
-    auto deadline = Clock::now() + std::chrono::seconds(12);
+    const auto started = Clock::now();
+    const auto submission_limit = started + std::chrono::seconds(36);
+    auto deadline = started + std::chrono::seconds(12);
+    bool submitting = false;
     bool previous_overview = false;
     bool advanced = false;
     while (!need_exit() && Clock::now() < deadline) {
         const auto image = ctrler()->get_image();
         if (!image.empty()) {
+            // The network overlay dims the overview divider. Never advance on a covered frame.
+            OCRer loading(image);
+            loading.set_task_info("LoadingText");
+            if (loading.analyze()) {
+                if (!submitting) {
+                    LogInfo << __FUNCTION__ << "Waiting for settlement submission";
+                }
+                submitting = true;
+                previous_overview = false;
+                deadline = std::min(submission_limit, Clock::now() + std::chrono::seconds(12));
+                sleep(300);
+                continue;
+            }
             Matcher tick(image);
             tick.set_task_info("JieGarden@RoguelikeSettlementConfirm");
             if (const auto hit = tick.analyze()) {
@@ -287,10 +305,16 @@ bool asst::RoguelikeSettlementTaskPlugin::wait_for_jie_garden_defeat()
             LogInfo << __FUNCTION__ << "Verified overview twice, advancing once";
             ctrler()->click(Task.get("Roguelike@ClickToStartPoint")->specific_rect);
             advanced = true;
+            submitting = false;
             deadline = Clock::now() + std::chrono::seconds(12);
         }
         previous_overview = overview;
         sleep(300);
+    }
+    if (submitting && !need_exit()) {
+        // Prevent the parent cleanup loop from clicking through a pending submission.
+        LogWarn << __FUNCTION__ << "Settlement submission still pending, stopping before cleanup";
+        m_task_ptr->set_enable(false);
     }
     return false;
 }
