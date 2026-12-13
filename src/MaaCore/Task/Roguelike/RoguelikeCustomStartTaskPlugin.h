@@ -10,6 +10,9 @@ enum class RoguelikeCustomType
     Reward,   // 奖励类型， like 热水壶, 演讲稿, etc
     Roles,    // 职业类型， like 先手必胜, 稳扎稳打, etc
     CoreChar, // 首选干员， 干员名
+    CheckSquadPage,
+    CheckSquadExit,
+    RejectSquadConfirmation,
     // CoCoreChar,  // 次选干员， 干员名
 };
 
@@ -40,6 +43,8 @@ protected:
     virtual bool _run() override;
 
 private:
+    bool check_squad_page();
+    bool stop_squad(const cv::Mat& frame, std::string_view reason);
     bool hijack_squad();
     bool hijack_reward();
     bool hijack_roles();
@@ -50,6 +55,8 @@ private:
     RoguelikeStartSelect m_start_select; // 开局选择
     mutable RoguelikeCustomType m_waiting_to_run = RoguelikeCustomType::None;
 
+    cv::Mat m_resume_squad_frame;
+    mutable int m_squad_column = -1;
     std::string m_squad;
     std::string m_collectible_mode_squad;
 };
