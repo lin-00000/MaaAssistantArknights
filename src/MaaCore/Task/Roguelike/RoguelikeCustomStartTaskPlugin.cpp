@@ -54,13 +54,14 @@ bool asst::RoguelikeCustomStartTaskPlugin::verify(AsstMsg msg, const json::value
         }
         if (msg == AsstMsg::SubTaskStart && task_view == "Roguelike@SquadConfirm" && m_squad_column >= 0) {
             const auto box = details.get("details", "result", "rect", json::array());
-            const bool aligned = box.size() == 4 && box[0].is_number() && box[2].is_number() &&
-                                 std::abs(box[0].as_integer() + box[2].as_integer() / 2 - m_squad_column) <= 35;
-            m_squad_column = -1;
-            if (!aligned) {
-                m_waiting_to_run = RoguelikeCustomType::RejectSquadConfirmation;
-                return true;
+            m_confirm_rect = {};
+            if (box.size() == 4 && box[0].is_number() && box[1].is_number() && box[2].is_number() &&
+                box[3].is_number()) {
+                m_confirm_rect =
+                    Rect { box[0].as_integer(), box[1].as_integer(), box[2].as_integer(), box[3].as_integer() };
             }
+            m_waiting_to_run = RoguelikeCustomType::CheckSquadConfirmation;
+            return true;
         }
     }
     for (const auto& [t_msg, t_task, t] : TaskMap) {
@@ -164,8 +165,27 @@ bool asst::RoguelikeCustomStartTaskPlugin::_run()
         }
         return true;
     }
-    if (m_waiting_to_run == RoguelikeCustomType::RejectSquadConfirmation) {
-        return stop_squad(ctrler()->get_image(), "confirmation_moved");
+    if (m_waiting_to_run == RoguelikeCustomType::CheckSquadConfirmation) {
+        // ProcessTask performs a separate match after the selection plugin returns. Bind
+        // that match to the selected column and recheck the page just before its input.
+        const auto image = ctrler()->get_image();
+        const int target = m_squad_column;
+        m_squad_column = -1;
+        if (image.empty() || m_confirm_rect.area() <= 0 ||
+            std::abs(m_confirm_rect.x + m_confirm_rect.width / 2 - target) > 35) {
+            return stop_squad(image, "confirmation_moved");
+        }
+        OCRer title(image);
+        title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
+        Matcher button(image);
+        button.set_task_info("JieGarden@Roguelike@SquadConfirm");
+        const auto match = button.analyze();
+        if (!match || std::abs(match->rect.x - m_confirm_rect.x) > 3 ||
+            std::abs(match->rect.y - m_confirm_rect.y) > 3 || !title.analyze()) {
+            return stop_squad(image, "confirmation_page_changed");
+        }
+        LogInfo << "Sidecar squad confirmation verified" << m_confirm_rect;
+        return true;
     }
     const std::unordered_map<RoguelikeCustomType, std::function<bool(void)>> TypeActuator = {
         { RoguelikeCustomType::Squad, std::bind(&RoguelikeCustomStartTaskPlugin::hijack_squad, this) },

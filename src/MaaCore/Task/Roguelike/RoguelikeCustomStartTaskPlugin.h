@@ -12,7 +12,7 @@ enum class RoguelikeCustomType
     CoreChar, // 首选干员， 干员名
     CheckSquadPage,
     CheckSquadExit,
-    RejectSquadConfirmation,
+    CheckSquadConfirmation,
     // CoCoreChar,  // 次选干员， 干员名
 };
 
@@ -56,7 +56,8 @@ private:
     mutable RoguelikeCustomType m_waiting_to_run = RoguelikeCustomType::None;
 
     cv::Mat m_resume_squad_frame;
-    mutable int m_squad_column = -1;
+    int m_squad_column = -1;
+    mutable Rect m_confirm_rect;
     std::string m_squad;
     std::string m_collectible_mode_squad;
 };
