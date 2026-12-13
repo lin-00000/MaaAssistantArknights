@@ -2,6 +2,11 @@ name: Build MaaCore x64
 
 on:
   workflow_dispatch:
+    inputs:
+      clean:
+        description: Use the original Visual Studio build without compiler caching
+        type: boolean
+        default: false
   push:
     branches: [maa-ai-fork, maa-ai-fork-v6.23.3]
 
@@ -34,14 +39,61 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/maadeps-download.py x64-windows
 
+      - name: Install compiler cache
+        if: ${{ !inputs.clean }}
+        id: compiler-cache
+        continue-on-error: true
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.16.0
+
+      # Ninja invokes cl once per translation unit. Embed debug information in
+      # each object so independent cache entries never share a compiler PDB.
+      - name: Build MaaCore with cached MSVC objects
+        if: steps.compiler-cache.outcome == 'success'
+        id: cached
+        continue-on-error: true
+        shell: cmd
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          sccache --version || exit /b 1
+          cmake -S . -B cached-build -G "Ninja Multi-Config" ^
+            -DCMAKE_CONFIGURATION_TYPES=RelWithDebInfo -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded ^
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
+            -DMAADEPS_TRIPLET=maa-x64-windows -DMAA_HASH_VERSION=${{ github.sha }} ^
+            -DBUILD_WPF_GUI=OFF -DBUILD_DEBUG_DEMO=OFF -DBUILD_RESOURCE_UPDATER=OFF || exit /b 1
+          cmake --build cached-build --config RelWithDebInfo --target MaaCore --parallel %NUMBER_OF_PROCESSORS%
+          set "BUILD_EXIT=%ERRORLEVEL%"
+          sccache --show-stats
+          if not "%BUILD_EXIT%" == "0" exit /b %BUILD_EXIT%
+          if not exist cached-build\bin\RelWithDebInfo\MaaCore.dll exit /b 1
+
       - name: Configure MaaCore
+        if: steps.cached.outcome != 'success'
         run: cmake -B build --preset windows-publish-x64 -DMAA_HASH_VERSION=${{ github.sha }}
 
       - name: Build MaaCore
+        if: steps.cached.outcome != 'success'
         run: cmake --build --preset windows-publish-x64 --target MaaCore --parallel $env:NUMBER_OF_PROCESSORS
+
+      - name: Check DLL revision
+        id: verified
+        shell: pwsh
+        env:
+          BUILD_DIR: ${{ steps.cached.outcome == 'success' && 'cached-build' || 'build' }}
+        run: |
+          $dll = Resolve-Path "$env:BUILD_DIR/bin/RelWithDebInfo/MaaCore.dll"
+          python -c "import ctypes,os,sys; p=sys.argv[1]; deps=os.add_dll_directory(os.path.dirname(p)); lib=ctypes.WinDLL(p); lib.AsstGetVersion.restype=ctypes.c_char_p; v=lib.AsstGetVersion().decode(); print(v); sys.exit(int(v!=os.environ['GITHUB_SHA']))" "$dll"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "dll=$dll" >> $env:GITHUB_OUTPUT
 
       - uses: actions/upload-artifact@v7
         with:
           name: MaaCore-win-x64
-          path: build/bin/RelWithDebInfo/MaaCore.dll
+          path: ${{ steps.verified.outputs.dll }}
           if-no-files-found: error
