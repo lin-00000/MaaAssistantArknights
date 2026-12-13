@@ -11,7 +11,7 @@ public:
     using VisionHelper::VisionHelper;
     virtual ~RoguelikeRecruitImageAnalyzer() noexcept override = default;
 
-    bool analyze();
+    bool analyze(const std::string& flag_task = "RoguelikeRecruitOcrFlag");
 
     const auto& get_result() const noexcept { return m_result; }
 

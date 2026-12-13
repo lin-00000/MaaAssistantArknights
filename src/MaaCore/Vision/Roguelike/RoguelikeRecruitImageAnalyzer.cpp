@@ -7,12 +7,12 @@
 #include "Vision/RegionOCRer.h"
 #include "Vision/TemplDetOCRer.h"
 
-bool asst::RoguelikeRecruitImageAnalyzer::analyze()
+bool asst::RoguelikeRecruitImageAnalyzer::analyze(const std::string& flag_task)
 {
     LogTraceFunction;
 
     TemplDetOCRer analyzer(m_image);
-    analyzer.set_task_info("RoguelikeRecruitOcrFlag", "RoguelikeRecruitOcr");
+    analyzer.set_task_info(flag_task, "RoguelikeRecruitOcr");
     analyzer.set_replace(
         Task.get<OcrTaskInfo>("CharsNameOcrReplace")->replace_map,
         Task.get<OcrTaskInfo>("CharsNameOcrReplace")->replace_full);

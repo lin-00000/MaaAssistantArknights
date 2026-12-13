@@ -76,6 +76,20 @@
         "template": "JieGarden@Roguelike@ChooseOperConfirm.png",
         "roi": [1031, 606, 249, 114]
     },
+    "JieGarden@Roguelike@RecruitOcrFlag": {
+        "Doc": "标记宽 36，姓名框相对起点为 13 且宽 120。搜索右界 1183 保证整个姓名框仍在 1280 宽的画面内。",
+        "baseTask": "RoguelikeRecruitOcrFlag",
+        "template": "RoguelikeRecruitOcrFlag.png",
+        "roi": [525, 110, 658, 500]
+    },
+    "JieGarden@Roguelike@RecruitAdvance": {
+        "Doc": "首轮枚举时完整右列停滞且仍无候选，从列表内部向左快拖一次，再检查可招募干员。",
+        "baseTask": "RoguelikeRecruitOperListSwipeToTheLeft",
+        "specificRect": [1010, 344, 10, 10],
+        "rectMove": [550, 344, 10, 10],
+        "postDelay": 1800,
+        "next": []
+    },
     "JieGarden@Roguelike@RecruitRecenter": {
         "Doc": "招募卡列回找停滞时，从列表内部快速向右拖动一次，待惯性停止后重新定位。",
         "baseTask": "RoguelikeRecruitOperListSwipeToTheLeft",
