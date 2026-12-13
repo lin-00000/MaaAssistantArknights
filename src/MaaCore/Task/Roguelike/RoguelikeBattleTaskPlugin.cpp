@@ -3,6 +3,7 @@
 #include <chrono>
 #include <future>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 #include "Config/GeneralConfig.h"
@@ -12,6 +13,7 @@
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
+#include "MaaUtils/NoWarningCV.hpp"
 #include "Task/ProcessTask.h"
 #include "Utils/Logger.hpp"
 #include "Vision/Matcher.h"
@@ -31,6 +33,20 @@ asst::RoguelikeBattleTaskPlugin::RoguelikeBattleTaskPlugin(
 {
 }
 
+bool asst::RoguelikeBattleTaskPlugin::load_params(const json::value& params)
+{
+    m_paused_entry = false;
+    m_paused_stage.clear();
+    m_paused_frame.clear();
+    // Only a continuation-only task with an explicit, separately supplied
+    // ResumePausedBattle resource can consume a saved stage identity.
+    if (m_config->get_theme() == RoguelikeTheme::JieGarden && params.get("starts_count", -1) == 0) {
+        m_paused_stage = params.get("sidecar_paused_stage", std::string());
+        m_paused_frame = params.get("sidecar_paused_frame", std::string());
+    }
+    return true;
+}
+
 bool asst::RoguelikeBattleTaskPlugin::verify(AsstMsg msg, const json::value& details) const
 {
     if (msg != AsstMsg::SubTaskCompleted || details.get("subtask", std::string()) != "ProcessTask") {
@@ -48,6 +64,11 @@ bool asst::RoguelikeBattleTaskPlugin::verify(AsstMsg msg, const json::value& det
         task_view.remove_prefix(roguelike_name.length());
     }
     if (task_view == "Roguelike@StartAction") {
+        m_paused_entry = false;
+        return true;
+    }
+    if (task_view == "Roguelike@ResumePausedBattle" && m_config->get_theme() == RoguelikeTheme::JieGarden) {
+        m_paused_entry = true;
         return true;
     }
     else {
@@ -60,17 +81,64 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
     using namespace std::chrono_literals;
     LogTraceFunction;
 
-    if (!calc_stage_info()) {
+    const bool resuming = m_paused_entry;
+    const auto stage = std::exchange(m_paused_stage, {});
+    const auto frame = std::exchange(m_paused_frame, {});
+    auto hold = [&]() {
+        LogWarn << "Paused battle entry stopped";
+        m_task_ptr->set_enable(false);
+        return true;
+    };
+    auto matches = [&]() {
+        const auto image = ctrler()->get_image();
+        if (need_exit() || !has_play_triangle(image)) {
+            return false;
+        }
+        // Exact comparison key for a frozen BGR frame, including its saved stage.
+        uint64_t key = 14'695'981'039'346'656'037ULL;
+        for (unsigned char byte : stage) {
+            key = (key ^ byte) * 1'099'511'628'211ULL;
+        }
+        for (int y = 0; y < image.rows; ++y) {
+            const auto* row = image.ptr<unsigned char>(y);
+            for (int x = 0; x < image.cols * 3; ++x) {
+                key = (key ^ row[x]) * 1'099'511'628'211ULL;
+            }
+        }
+        return std::to_string(key) == frame;
+    };
+    if (resuming && (stage.empty() || frame.empty() || !m_config->sidecar.enabled() || !matches())) {
+        return hold();
+    }
+    if (!calc_stage_info(resuming ? stage : std::string())) {
+        if (resuming) {
+            return hold();
+        }
         return false;
+    }
+    if (resuming) {
+        if (!matches() || need_exit() || !pause()) {
+            return hold();
+        }
+        const auto current = ctrler()->get_image();
+        if (current.empty() || !check_pause_button(current)) {
+            return hold();
+        }
+        Log.info("Resumed matching paused battle", stage);
     }
 
     if (!update_deployment(true)) {
         Log.error("update deployment failed");
+        if (resuming) {
+            return hold();
+        }
         return false;
     }
 
     cache_oper_elite_status();
-    speed_up();
+    if (!resuming) {
+        speed_up();
+    }
     m_probe.started = m_probe.last_progress = BattleProbe::Clock::now();
     bool timeout = false;
     auto start_time = std::chrono::steady_clock::now();
@@ -151,11 +219,13 @@ void asst::RoguelikeBattleTaskPlugin::wait_until_start_button_clicked()
         .run();
 }
 
-bool asst::RoguelikeBattleTaskPlugin::calc_stage_info()
+bool asst::RoguelikeBattleTaskPlugin::calc_stage_info(const std::string& paused_stage)
 {
     LogTraceFunction;
 
-    wait_until_start_button_clicked();
+    if (paused_stage.empty()) {
+        wait_until_start_button_clicked();
+    }
     clear();
 
     bool calced = false;
@@ -170,12 +240,15 @@ bool asst::RoguelikeBattleTaskPlugin::calc_stage_info()
         if (need_exit()) {
             return false;
         }
-        RegionOCRer name_analyzer(ctrler()->get_image());
-        name_analyzer.set_task_info(stage_name_task_ptr);
-        if (!name_analyzer.analyze()) {
-            continue;
+        std::string text = paused_stage;
+        if (text.empty()) {
+            RegionOCRer name_analyzer(ctrler()->get_image());
+            name_analyzer.set_task_info(stage_name_task_ptr);
+            if (!name_analyzer.analyze()) {
+                continue;
+            }
+            text = name_analyzer.get_result().text;
         }
-        const std::string& text = name_analyzer.get_result().text;
         if (text.empty()) {
             continue;
         }
@@ -204,7 +277,7 @@ bool asst::RoguelikeBattleTaskPlugin::calc_stage_info()
             break;
         }
 
-        if (calced) {
+        if (calced || !paused_stage.empty()) {
             break;
         }
         std::this_thread::yield();
@@ -272,6 +345,9 @@ bool asst::RoguelikeBattleTaskPlugin::calc_stage_info()
     auto cb_info = basic_info_with_what("StageInfo");
     auto& details = cb_info["details"];
     details["name"] = m_stage_name;
+    if (!paused_stage.empty()) {
+        details["source"] = "saved_paused_stage";
+    }
     details["size"] = m_side_tile_info.size();
     callback(AsstMsg::SubTaskExtraInfo, cb_info);
 

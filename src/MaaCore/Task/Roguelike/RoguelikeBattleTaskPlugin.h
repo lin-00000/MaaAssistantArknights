@@ -32,6 +32,7 @@ public:
     virtual ~RoguelikeBattleTaskPlugin() override = default;
 
     virtual bool verify(AsstMsg msg, const json::value& details) const override;
+    bool load_params(const json::value& params) override;
 
 protected:
     virtual bool _run() override;
@@ -130,7 +131,10 @@ protected:
     bool deploy_monthly_squad_target(const MonthlySquadTask& task);
     void deploy_monthly_squad_summon(const MonthlySquadTask& task);
     void configure_skill_usage(const battle::OperNameTag& oper_tag, battle::SkillUsage usage, int times);
-    bool calc_stage_info();
+    bool calc_stage_info(const std::string& paused_stage);
+    std::string m_paused_stage;
+    std::string m_paused_frame;
+    mutable bool m_paused_entry = false;
 
     void all_melee_retreat();
 

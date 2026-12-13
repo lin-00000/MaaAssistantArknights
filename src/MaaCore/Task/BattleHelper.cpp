@@ -1,5 +1,6 @@
 #include "BattleHelper.h"
 
+#include <algorithm>
 #include <future>
 #include <thread>
 
@@ -257,7 +258,57 @@ bool asst::BattleHelper::update_deployment_(
     return true;
 }
 
-bool asst::BattleHelper::update_deployment(bool init, const cv::Mat& reusable, bool need_oper_cost)
+bool asst::BattleHelper::has_play_triangle(const cv::Mat& image)
+{
+    // BattleHasStarted counts white pixels on both icons. Require a single tapered
+    // play glyph, and veto the running template even when the glyph seems plausible.
+    if (image.empty() || image.type() != CV_8UC3 || image.cols != 1280 || image.rows != 720) {
+        return false;
+    }
+    const auto task = Task.get("BattleHasStarted");
+    if (!task || task->special_params.empty()) {
+        return false;
+    }
+    const auto roi = make_rect<cv::Rect>(task->roi);
+    if (roi.width != 53 || roi.height != 39 || (roi & cv::Rect(0, 0, image.cols, image.rows)) != roi) {
+        return false;
+    }
+    cv::Mat gray;
+    cv::cvtColor(image(roi), gray, cv::COLOR_BGR2GRAY);
+    std::vector<int> widths;
+    for (int y = 0; y < gray.rows; ++y) {
+        int count = 0;
+        int run = 0;
+        int segments = 0;
+        const auto* row = gray.ptr<unsigned char>(y);
+        for (int x = 0; x < gray.cols; ++x) {
+            if (row[x] > task->special_params.front()) {
+                ++count;
+                if (++run == 3) {
+                    ++segments;
+                }
+            }
+            else {
+                run = 0;
+            }
+        }
+        if (segments > 1) {
+            return false;
+        }
+        if (segments == 1) {
+            widths.push_back(count);
+        }
+    }
+    return widths.size() >= 20 && widths.size() <= 32 && *std::max_element(widths.begin(), widths.begin() + 5) <= 16 &&
+           *std::max_element(widths.end() - 5, widths.end()) <= 16 &&
+           *std::max_element(widths.begin() + 5, widths.end() - 5) >= 25 && !check_pause_button(image);
+}
+
+bool asst::BattleHelper::update_deployment(
+    bool init,
+    const cv::Mat& reusable,
+    bool need_oper_cost,
+    bool verify_hand_pause)
 {
     LogTraceFunction;
 
@@ -290,6 +341,11 @@ bool asst::BattleHelper::update_deployment(bool init, const cv::Mat& reusable, b
     const auto old_deployment_opers = std::move(m_cur_deployment_opers);
 
     if (!update_deployment_(oper_result_opt->deployment, old_deployment_opers, false)) {
+        if (verify_hand_pause && !check_pause_button(image)) {
+            Log.info("Hand scan skipped: running state not confirmed");
+            m_cur_deployment_opers.clear();
+            return check_in_battle(image);
+        }
         // 发现未知干员，暂停游戏后再重新识别干员
         do {
             pause();
@@ -322,8 +378,15 @@ bool asst::BattleHelper::update_deployment(bool init, const cv::Mat& reusable, b
             check_in_battle(image);
             return false;
         }
+        const bool entered_pause = !verify_hand_pause || has_play_triangle(image);
         update_deployment_(oper_result_opt->deployment, old_deployment_opers, true);
-        pause();
+        if (!verify_hand_pause ||
+            (entered_pause && !m_inst_helper.need_exit() && has_play_triangle(m_inst_helper.ctrler()->get_image()))) {
+            pause();
+        }
+        else {
+            Log.info("Hand scan skipped resume: no confirmed pause pair");
+        }
         cancel_oper_selection();
         image = m_inst_helper.ctrler()->get_image();
     }

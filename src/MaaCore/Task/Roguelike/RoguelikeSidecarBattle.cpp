@@ -211,8 +211,9 @@ void RoguelikeBattleTaskPlugin::record_native_deploy(
 
 bool RoguelikeBattleTaskPlugin::update_battle_hand(const cv::Mat& image, bool read_cost)
 {
-    const bool ok = update_deployment(false, image, read_cost);
-    if (ok && m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden) {
+    const bool verified_hand = m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden;
+    const bool ok = update_deployment(false, image, read_cost, verified_hand);
+    if (ok && verified_hand) {
         auto& seen = m_config->status().observed;
         if (!seen.pending_recruits.empty()) {
             for (const auto& card : m_cur_deployment_opers) {
