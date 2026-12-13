@@ -34,7 +34,7 @@ protected:
     // 滑动到干员列表的最左侧
     void swipe_to_the_left_of_operlist(int loop_times = 2);
     // 缓慢向干员列表的左侧/右侧滑动
-    void slowly_swipe(bool to_left, int swipe_dist = 500, bool alternate_anchor = false);
+    bool slowly_swipe(bool to_left, int swipe_dist = 500, bool alternate_anchor = false, bool checked_return = false);
 
 private:
     using ScannedCards = std::set<std::tuple<std::string, int, int>>;

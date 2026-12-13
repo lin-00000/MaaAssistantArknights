@@ -674,7 +674,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             // Resume from the end of the scanned list, checking every view before moving left.
             // The old batch of quick swipes had no intervening observation.
             if (scan_ended_on_unreadable_cards && !need_exit()) {
-                slowly_swipe(true);
+                if (!slowly_swipe(true, 500, false, true)) {
+                    decision.execution(std::nullopt, false, std::nullopt, "return_swipe_failed");
+                    return stop_changed_recruit();
+                }
                 sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay);
             }
             const auto& target = recruit_list[*choice];
@@ -803,10 +806,13 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         // 只处理识别成功的情况，失败(无任何结果)时继续滑动
         if (analyzer.analyze()) {
             const auto& chars = analyzer.get_result();
-            if (scanned_cards && std::ranges::any_of(chars, [&](const auto& card) {
-                    return !scanned_cards->contains({ card.name, card.elite, card.level });
-                })) {
-                return stop_changed_recruit();
+            if (scanned_cards) {
+                for (const auto& card : chars) {
+                    if (!scanned_cards->contains({ card.name, card.elite, card.level })) {
+                        LogWarn << "Recruit return outside scanned cards" << i << card.name << card.elite << card.level;
+                        return stop_changed_recruit();
+                    }
+                }
             }
             max_oper_x = std::ranges::max(chars | std::views::transform([&](const auto& x) { return x.rect.x; }));
             auto it = std::ranges::find_if(chars, [&](const battle::roguelike::Recruitment& oper) -> bool {
@@ -891,7 +897,9 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             if (guarded_pc_return) {
                 LogTrace << "Guarded PC recruit return" << distance << alternate;
             }
-            slowly_swipe(true, distance, alternate);
+            if (!slowly_swipe(true, distance, alternate, scanned_cards != nullptr)) {
+                return stop_changed_recruit();
+            }
         }
         else {
             slowly_swipe(false, max_oper_x - 200);
@@ -1055,7 +1063,11 @@ void asst::RoguelikeRecruitTaskPlugin::swipe_to_the_left_of_operlist(int loop_ti
     ProcessTask(*this, { "SleepAfterOperListQuickSwipe" }).run();
 }
 
-void asst::RoguelikeRecruitTaskPlugin::slowly_swipe(bool to_left, int swipe_dist, bool alternate_anchor)
+bool asst::RoguelikeRecruitTaskPlugin::slowly_swipe(
+    bool to_left,
+    int swipe_dist,
+    bool alternate_anchor,
+    bool checked_return)
 {
     std::string swipe_task_name =
         to_left ? "RoguelikeRecruitOperListSlowlySwipeToTheLeft" : "RoguelikeRecruitOperListSlowlySwipeToTheRight";
@@ -1063,19 +1075,31 @@ void asst::RoguelikeRecruitTaskPlugin::slowly_swipe(bool to_left, int swipe_dist
             ctrler()->support_features(),
             ControlFeat::PRECISE_SWIPE)) { // 不能精准滑动时不使用 swipe_dist 参数
         ProcessTask(*this, { swipe_task_name }).run();
-        return;
+        return true;
     }
 
     if (!to_left) {
         swipe_dist = -swipe_dist;
     }
     auto swipe_task = Task.get(swipe_task_name);
-    Rect StartPoint = swipe_task->specific_rect;
-    if (alternate_anchor) {
-        // Stay inside the card area and off the gap between rows two and three.
-        StartPoint.x -= 72;
-        StartPoint.y -= 44;
+    const Rect StartPoint = swipe_task->specific_rect;
+#ifdef _WIN32
+    if (checked_return && to_left && ctrler()->get_controller_type() == ControllerType::Win32) {
+        // The generic 3.7/0.1 cubic reverses just before release. Keep a horizontal
+        // path inside a card row, with derivative 1.5 * (1 - t*t) and zero final speed.
+        const Point begin = alternate_anchor ? Point { 438, 306 } : Point { 510, 280 };
+        const Point end { begin.x + swipe_dist - StartPoint.width, begin.y };
+        const int duration = swipe_task->special_params.empty() ? 200 : swipe_task->special_params.front();
+        if (need_exit() || !ctrler()->swipe(begin, end, duration, SwipeExtraDirection::None, 1.5, 0.0)) {
+            LogWarn << "Recruit return swipe not delivered";
+            return false;
+        }
+        return sleep(swipe_task->post_delay);
     }
+#else
+    std::ignore = alternate_anchor;
+    std::ignore = checked_return;
+#endif
     ctrler()->swipe(
         StartPoint,
         { StartPoint.x + swipe_dist - StartPoint.width, StartPoint.y, StartPoint.width, StartPoint.height },
@@ -1085,4 +1109,5 @@ void asst::RoguelikeRecruitTaskPlugin::slowly_swipe(bool to_left, int swipe_dist
         (swipe_task->special_params.size() < 3) ? 1 : swipe_task->special_params.at(2) / 10.0,
         (swipe_task->special_params.size() < 4) ? 1 : swipe_task->special_params.at(3) / 10.0);
     sleep(swipe_task->post_delay);
+    return true;
 }
