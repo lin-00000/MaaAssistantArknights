@@ -306,7 +306,11 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             });
             if (promotion != oper_list.end()) {
                 LogInfo << __FUNCTION__ << "promote monthly squad operator:" << promotion->name;
-                select_oper(*promotion);
+                auto target = stable_recruit_target(image, oper_list, *promotion);
+                if (!target) {
+                    return stop_changed_recruit();
+                }
+                select_oper(*target);
                 return true;
             }
         }
@@ -500,12 +504,6 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay);
     }
 
-    bool recruited = false;
-    auto recruit_oper = [&](const battle::roguelike::Recruitment& info) {
-        select_oper(info);
-        recruited = true;
-    };
-
     // 没有候选干员，进入后备逻辑
     if (recruit_list.empty()) {
         Log.trace(__FUNCTION__, "| No oper in recruit list.");
@@ -536,7 +534,11 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 continue;
             }
             Log.trace(__FUNCTION__, "| Choose temporary recruitment elite 2:", info.name, info.elite, info.level);
-            recruit_oper(info);
+            auto target = stable_recruit_target(image, oper_list, info);
+            if (!target) {
+                return stop_changed_recruit();
+            }
+            select_oper(*target);
             return true;
         }
 
@@ -546,7 +548,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         //         continue;
         //     }
         //     Log.trace(__FUNCTION__, "| Choose random elite 1:", info.name, info.elite, info.level);
-        //     recruit_oper(info);
+        //     select_oper(info);
         //     return true;
         // }
 
@@ -677,6 +679,87 @@ bool asst::RoguelikeRecruitTaskPlugin::lazy_recruit()
     return true;
 }
 
+std::optional<asst::battle::roguelike::Recruitment> asst::RoguelikeRecruitTaskPlugin::stable_recruit_target(
+    const cv::Mat& image,
+    const std::vector<battle::roguelike::Recruitment>& cards,
+    const battle::roguelike::Recruitment& expected,
+    RecruitCheck* check)
+{
+    using Card = battle::roguelike::Recruitment;
+    if (m_config->get_theme() != RoguelikeTheme::JieGarden || !m_config->sidecar.macro_active()) {
+        return expected;
+    }
+
+    const auto price = [](const cv::Mat& frame, const Card& card) {
+        return sidecar_number(frame, card.flag_rect.move({ 39, -4, 36, 24 }));
+    };
+    const auto cost = price(image, expected);
+    const int hope = sidecar_state(image, true).get("hud", "hope", -1);
+    if (!recruit_page_visible(image) || std::ranges::count(cards, expected.name, &Card::name) != 1 || !cost ||
+        (*cost > 0 && *cost > hope) ||
+        (check && (expected.name != check->target.name || expected.elite != check->target.elite ||
+                   expected.level != check->target.level || cost != check->target.hope_cost || hope != check->hope))) {
+        return std::nullopt;
+    }
+
+    // OCR can take longer than a scroll animation. Reacquire the unique card by identity, never by its old slot.
+    // Repeated reads are passive. There is no second tap or additional swipe on a changed offer.
+    constexpr int MaxReads = 3;
+    for (int pass = 0; pass < MaxReads; ++pass) {
+        if (!sleep(100)) {
+            return std::nullopt;
+        }
+        const auto frame = ctrler()->get_image();
+        if (!recruit_page_visible(frame) || frame.size() != image.size() ||
+            sidecar_state(frame, true).get("hud", "hope", -1) != hope) {
+            return std::nullopt;
+        }
+        RoguelikeRecruitImageAnalyzer analyzer(frame);
+        if (!analyzer.analyze()) {
+            return std::nullopt;
+        }
+        const auto& current = analyzer.get_result();
+        const auto it = std::ranges::find(current, expected.name, &Card::name);
+        if (it == current.end() || std::ranges::count(current, expected.name, &Card::name) != 1 ||
+            it->elite != expected.elite || it->level != expected.level || price(frame, *it) != cost ||
+            std::abs(it->flag_rect.y - expected.flag_rect.y) > 4 || need_exit()) {
+            LogWarn << "Recruit target lost or changed" << expected.name;
+            return std::nullopt;
+        }
+
+        // Capture again AFTER recognition. Compare the scroll pane and the actual target text, not a cached preview.
+        const auto latest = ctrler()->get_image();
+        const cv::Rect pane(395, 75, 875, 545);
+        if (frame.size() != latest.size() || frame.type() != latest.type() || !recruit_page_visible(latest) ||
+            pane.br().x > latest.cols || pane.br().y > latest.rows ||
+            sidecar_state(latest, true).get("hud", "hope", -1) != hope) {
+            return std::nullopt;
+        }
+        const auto changed = [&](const Rect& roi) {
+            const cv::Rect area(roi.x, roi.y, roi.width, roi.height);
+            return area.empty() || area.x < 0 || area.y < 0 || area.br().x > latest.cols || area.br().y > latest.rows ||
+                   cv::norm(frame(area), latest(area), cv::NORM_INF) > 3;
+        };
+        if (cv::norm(frame(pane), latest(pane), cv::NORM_L1) > pane.area() * frame.channels() || changed(it->rect) ||
+            changed(it->rect.move(Task.get("RoguelikeRecruitElite1")->rect_move)) ||
+            changed(it->rect.move(Task.get("RoguelikeRecruitLevel")->rect_move))) {
+            LogInfo << "Recruit list still moving" << expected.name << pass;
+            continue;
+        }
+        if (price(latest, *it) != cost || need_exit()) {
+            return std::nullopt;
+        }
+        if (check && check->proposal && check->proposal->expired()) {
+            check->expired = true;
+            return std::nullopt;
+        }
+        LogInfo << "Recruit target stable" << it->name << expected.rect << it->rect << *cost << hope;
+        return *it;
+    }
+    LogWarn << "Recruit list did not settle" << expected.name;
+    return std::nullopt;
+}
+
 bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     const std::string& char_name,
     bool is_rtl,
@@ -726,28 +809,18 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             Log.info(__FUNCTION__, "| Oper list:", oper_names);
 
             if (it != chars.cend()) {
-                if (check) {
-                    const auto& target = check->target;
-                    const auto cost = sidecar_number(image, it->flag_rect.move({ 39, -4, 36, 24 }));
-                    if (std::ranges::count(chars, char_name, &battle::roguelike::Recruitment::name) != 1 ||
-                        it->elite != target.elite || it->level != target.level || !cost || *cost < 0 ||
-                        cost != target.hope_cost || (*cost > 0 && *cost > check->hope) ||
-                        sidecar_state(image, true).get("hud", "hope", -1) != check->hope || need_exit()) {
-                        return false;
-                    }
-                    if (check->proposal && check->proposal->expired()) {
-                        check->expired = true;
-                        return false;
-                    }
+                const auto target = stable_recruit_target(image, chars, *it, check);
+                if (!target) {
+                    return !check && !need_exit() && stop_changed_recruit();
                 }
                 // !get_run_for_collectible() 即当前没有在烧开水/水已经烧好了
                 // 需要凹直升且，要么已经烧好了水，要么只需要凹直升不需要烧水
                 // 凹直升只对第一位招募的干员生效
                 if (start_with_elite_two && (!m_config->get_run_for_collectible() || only_start_with_elite_two) &&
                     m_recruit_count == 1) {
-                    if (it->elite == 2) {
+                    if (target->elite == 2) {
                         if (m_config->get_first_floor_foldartal()) {
-                            select_oper(*it); // 放心选择精二，之后还要继续凹密文板
+                            select_oper(*target); // 放心选择精二，之后还要继续凹密文板
                         }
                         else {
                             m_task_ptr->set_enable(false); // 仅当之后没有东西要凹了才停止
@@ -762,7 +835,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                     }
                 }
                 else {
-                    select_oper(*it);
+                    select_oper(*target);
                 }
                 return true;
             }
@@ -789,7 +862,8 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             slowly_swipe(true);
         }
         else {
-            slowly_swipe(false, max_oper_x - 200);
+            // During a guarded return search keep adjacent columns in view. The first scan retains its full reach.
+            slowly_swipe(false, check ? std::min(450, max_oper_x - 200) : max_oper_x - 200);
         }
         sleep(Task.get("RoguelikeCustom-HijackCoChar")->post_delay);
     }

@@ -57,6 +57,11 @@ private:
     };
 
     bool recruit_appointed_char(const std::string& char_name, bool is_rtl = false, RecruitCheck* check = nullptr);
+    std::optional<battle::roguelike::Recruitment> stable_recruit_target(
+        const cv::Mat& image,
+        const std::vector<battle::roguelike::Recruitment>& cards,
+        const battle::roguelike::Recruitment& expected,
+        RecruitCheck* check = nullptr);
     static bool recruit_page_visible(const cv::Mat& image);
     static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
     bool stop_changed_recruit();
