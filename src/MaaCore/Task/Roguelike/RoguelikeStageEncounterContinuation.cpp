@@ -238,6 +238,26 @@ static std::optional<Rect> epilogue_close_button(const cv::Mat& image, bool cand
     return r;
 }
 
+static bool same_candle_epilogue(const cv::Mat& verified, const cv::Mat& fresh, const Rect& button)
+{
+    if (fresh.size() != verified.size() || fresh.type() != verified.type()) {
+        return false;
+    }
+    // Recheck glyphs immediately after OCR. Animated light moves behind the text.
+    // The history epilogue has an almost identical check mark at the very same position.
+    const auto same_ink = [&](const cv::Rect& roi, cv::Scalar low, int min_pixels, double overlap) {
+        cv::Mat before, now;
+        cv::inRange(verified(roi), low, cv::Scalar::all(255), before);
+        cv::inRange(fresh(roi), low, cv::Scalar::all(255), now);
+        const int shared = cv::countNonZero(before & now);
+        return shared >= min_pixels && shared >= overlap * cv::countNonZero(before | now);
+    };
+    const int majority = (button.width * button.height + 1) / 2;
+    return same_ink({ button.x, button.y, button.width, button.height }, cv::Scalar::all(235), majority, 0.92) &&
+           same_ink({ 307, 483, 68, 45 }, { 0, 146, 0 }, 200, 0.8) &&
+           same_ink({ 307, 528, 365, 45 }, cv::Scalar::all(150), 800, 0.85);
+}
+
 static bool bosky_map_visible(const cv::Mat& image)
 {
     Matcher candle(image);
@@ -633,9 +653,14 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
             if (i && !sleep(350)) {
                 break;
             }
-            const auto button = jiegarden::epilogue_close_button(i ? ctrler()->get_image() : image, candle);
+            const auto frame = i ? ctrler()->get_image() : image;
+            const auto button = jiegarden::epilogue_close_button(frame, candle);
             if (button && previous && std::abs(button->x - previous->x) <= 2 &&
                 std::abs(button->y - previous->y) <= 2) {
+                if (candle && !jiegarden::same_candle_epilogue(frame, ctrler()->get_image(), *button)) {
+                    hold_continuation("candle_epilogue_changed");
+                    return true;
+                }
                 if (need_exit() || !ctrler()->click(*button)) {
                     hold_continuation(candle ? "candle_close_input_failed" : "history_close_input_failed");
                 }

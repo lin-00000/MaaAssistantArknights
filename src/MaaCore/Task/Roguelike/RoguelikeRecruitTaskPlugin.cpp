@@ -735,18 +735,34 @@ std::optional<asst::battle::roguelike::Recruitment> asst::RoguelikeRecruitTaskPl
             sidecar_state(latest, true).get("hud", "hope", -1) != hope) {
             return std::nullopt;
         }
-        const auto changed = [&](const Rect& roi) {
-            const cv::Rect area(roi.x, roi.y, roi.width, roi.height);
-            return area.empty() || area.x < 0 || area.y < 0 || area.br().x > latest.cols || area.br().y > latest.rows ||
-                   cv::norm(frame(area), latest(area), cv::NORM_INF) > 3;
+        const auto changed = [&](const cv::Mat& sample) {
+            const auto moved = [&](const Rect& roi) {
+                const cv::Rect area(roi.x, roi.y, roi.width, roi.height);
+                return area.empty() || area.x < 0 || area.y < 0 || area.br().x > sample.cols ||
+                       area.br().y > sample.rows || cv::norm(frame(area), sample(area), cv::NORM_INF) > 3;
+            };
+            return cv::norm(frame(pane), sample(pane), cv::NORM_L1) > pane.area() * frame.channels() ||
+                   moved(it->rect) || moved(it->rect.move(Task.get("RoguelikeRecruitElite1")->rect_move)) ||
+                   moved(it->rect.move(Task.get("RoguelikeRecruitLevel")->rect_move)) ||
+                   moved(it->flag_rect.move({ 39, -4, 36, 24 })) || moved({ 550, 20, 172, 27 });
         };
-        if (cv::norm(frame(pane), latest(pane), cv::NORM_L1) > pane.area() * frame.channels() || changed(it->rect) ||
-            changed(it->rect.move(Task.get("RoguelikeRecruitElite1")->rect_move)) ||
-            changed(it->rect.move(Task.get("RoguelikeRecruitLevel")->rect_move))) {
+        if (changed(latest)) {
             LogInfo << "Recruit list still moving" << expected.name << pass;
             continue;
         }
         if (price(latest, *it) != cost || need_exit()) {
+            return std::nullopt;
+        }
+        // Price and hope OCR can outlast the visible card. Only cheap visual checks may follow this last capture.
+        const auto ready = ctrler()->get_image();
+        if (ready.size() != frame.size() || ready.type() != frame.type() || !recruit_page_visible(ready)) {
+            return std::nullopt;
+        }
+        if (changed(ready)) {
+            LogInfo << "Recruit list changed during numeric OCR" << expected.name << pass;
+            continue;
+        }
+        if (need_exit()) {
             return std::nullopt;
         }
         if (check && check->proposal && check->proposal->expired()) {
