@@ -1,11 +1,17 @@
 #include "RoguelikeCustomStartTaskPlugin.h"
 
+#include <algorithm>
+#include <optional>
+
 #include "Config/GeneralConfig.h"
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
+#include "MaaUtils/NoWarningCV.hpp"
 #include "Task/ProcessTask.h"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/Logger.hpp"
+#include "Vision/Matcher.h"
 #include "Vision/Miscellaneous/PipelineAnalyzer.h"
 #include "Vision/OCRer.h"
 
@@ -137,6 +143,48 @@ bool asst::RoguelikeCustomStartTaskPlugin::_run()
     return it->second();
 }
 
+// Only reselect when the original card and its unexpanded description are still visible.
+// A missing confirm template by itself is not evidence that a click was dropped.
+static std::optional<asst::Rect>
+    unselected_command_squad(const cv::Mat& first, const cv::Mat& image, const asst::Rect& original)
+{
+    using namespace asst;
+    const int x = original.x + original.width / 2;
+    if (first.size() != image.size() || first.type() != image.type() || x < 135 || x > 1145) {
+        return std::nullopt;
+    }
+    OCRer title(image);
+    title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
+    if (!title.analyze()) {
+        return std::nullopt;
+    }
+    OCRer names(image, Rect { 0, 383, 1280, 142 });
+    const auto cards = names.analyze();
+    if (!cards) {
+        return std::nullopt;
+    }
+    const auto target = std::ranges::find(*cards, "指挥分队", &OCRer::Result::text);
+    if (target == cards->end() || target->score < 0.9 || std::abs(target->rect.x - original.x) > 4 ||
+        std::abs(target->rect.y - original.y) > 4 || std::abs(target->rect.width - original.width) > 6 ||
+        std::abs(target->rect.height - original.height) > 6) {
+        return std::nullopt;
+    }
+    OCRer description(image, Rect { x - 132, 488, 264, 109 });
+    description.set_required({ "目标生命上限" });
+    if (!description.analyze()) {
+        return std::nullopt;
+    }
+    // The label, artwork and confirmation area must still look like the pre-click card.
+    for (const auto& area : { cv::Rect(x - 122, 245, 244, 235), cv::Rect(x - 108, 500, 216, 109) }) {
+        cv::Mat delta;
+        cv::absdiff(first(area), image(area), delta);
+        if (cv::countNonZero(delta.reshape(1) > 32) > area.area() * 3 / 50) {
+            return std::nullopt;
+        }
+    }
+    return target->rect;
+}
+
 bool asst::RoguelikeCustomStartTaskPlugin::hijack_squad()
 {
     std::string squad = !m_config->get_run_for_collectible() ? m_squad : m_collectible_mode_squad;
@@ -164,6 +212,87 @@ bool asst::RoguelikeCustomStartTaskPlugin::hijack_squad()
             continue;
         }
         const auto& rect = analyzer.get_result().front().rect;
+        if (m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active() &&
+            squad == "指挥分队") {
+            auto stop = [&](const cv::Mat& frame, std::string_view reason) {
+                m_task_ptr->set_enable(false);
+                LogWarn << "Sidecar squad selection stopped" << reason;
+                utils::save_debug_image(frame, utils::path("debug/roguelike/squad"), true, reason);
+                auto info = basic_info_with_what("RoguelikeSquadSelectionStopped");
+                info["details"]["reason"] = std::string(reason);
+                callback(AsstMsg::SubTaskExtraInfo, info);
+                // End this chain, including plugin retries. Never fall through to ExitThenAbandon.
+                return true;
+            };
+            const auto valid = [](const cv::Mat& frame) {
+                return frame.cols == 1280 && frame.rows == 720 && frame.type() == CV_8UC3;
+            };
+            if (!valid(image)) {
+                return stop(image, "invalid_image");
+            }
+            auto confirmation = [&](const cv::Mat& frame) {
+                Matcher button(frame);
+                button.set_task_info("JieGarden@Roguelike@SquadConfirm");
+                auto match = button.analyze();
+                if (!match) {
+                    return 0;
+                }
+                const int dx = match->rect.x + match->rect.width / 2 - rect.x - rect.width / 2;
+                return std::abs(dx) <= 35 ? 1 : -1;
+            };
+            if (confirmation(image) != 0) {
+                return stop(image, "already_selected");
+            }
+            const cv::Mat first = image.clone();
+            Rect card = rect;
+            for (int attempt = 1; attempt <= 2; ++attempt) {
+                if (need_exit() || !ctrler()->click(card)) {
+                    return stop(image, "input_failed");
+                }
+                LogInfo << "Sidecar squad card input" << squad << attempt << card;
+                std::optional<Rect> stable_card;
+                // Normal case takes one check. The 2.1 s and 2.65 s checks protect against late input.
+                for (const int wait : { 350, 1750, 550 }) {
+                    sleep(wait);
+                    if (need_exit()) {
+                        return true;
+                    }
+                    image = ctrler()->get_image();
+                    if (!valid(image)) {
+                        return stop(image, "invalid_image");
+                    }
+                    const int selected = confirmation(image);
+                    if (selected < 0) {
+                        return stop(image, "wrong_column");
+                    }
+                    if (selected > 0) {
+                        // LastReward uses the same button image. Never hand that page to SquadConfirm.
+                        OCRer title(image);
+                        title.set_task_info("JieGarden@Roguelike@Squad-EnterPoint");
+                        if (!title.analyze()) {
+                            return stop(image, "page_changed");
+                        }
+                        LogInfo << "Sidecar squad marker" << squad << attempt;
+                        m_config->set_squad(std::move(squad));
+                        return true; // The normal SquadConfirm task owns the confirmation click.
+                    }
+                    if (wait == 350 || attempt == 2) {
+                        continue;
+                    }
+                    auto fresh = unselected_command_squad(first, image, rect);
+                    if (!fresh || (stable_card && (std::abs(fresh->x - stable_card->x) > 2 ||
+                                                   std::abs(fresh->y - stable_card->y) > 2))) {
+                        return stop(image, "unverified_card");
+                    }
+                    stable_card = fresh;
+                }
+                if (!stable_card) {
+                    return stop(image, "missing_confirmation");
+                }
+                card = *stable_card;
+            }
+            return stop(image, "missing_confirmation");
+        }
         if (!ctrler()->click(rect)) {
             return false;
         }
