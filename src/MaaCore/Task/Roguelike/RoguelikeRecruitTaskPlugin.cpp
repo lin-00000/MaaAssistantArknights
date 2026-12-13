@@ -34,8 +34,10 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_price_visible(const cv::Mat& imag
     return price.analyze().has_value();
 }
 
-std::optional<int>
-    asst::RoguelikeRecruitTaskPlugin::verified_recruit_swipe_hope(const cv::Mat& image, RecruitCheck* check)
+std::optional<int> asst::RoguelikeRecruitTaskPlugin::verified_recruit_swipe_hope(
+    const cv::Mat& image,
+    RecruitCheck* check,
+    cv::Mat* stationary_page)
 {
     // A price icon can survive the level filter even when none of the cards can be recruited.
     // Only retry on a stationary voucher. Never use the first scan's coordinates as an input target.
@@ -59,12 +61,35 @@ std::optional<int>
         check->expired = true;
         return std::nullopt;
     }
+    if (stationary_page) {
+        // Bind a second native drag to the final frame before the first one. The earlier
+        // OCR frame may still show a transient highlight. The voucher banner pulses above y=75.
+        if (stationary_page->empty()) {
+            *stationary_page = current.clone();
+        }
+        else {
+            const auto unchanged = [&](const cv::Mat& frame) {
+                return stationary_page->size() == frame.size() && stationary_page->type() == frame.type() &&
+                       cv::norm(
+                           stationary_page->rowRange(75, frame.rows),
+                           frame.rowRange(75, frame.rows),
+                           cv::NORM_INF) <= 3;
+            };
+            if (!unchanged(image) || !unchanged(current) || need_exit()) {
+                return std::nullopt;
+            }
+            LogInfo << "Recruit list retry on unchanged later page";
+        }
+    }
     return hope;
 }
 
-bool asst::RoguelikeRecruitTaskPlugin::recenter_recruit_list(const cv::Mat& image, RecruitCheck* check)
+bool asst::RoguelikeRecruitTaskPlugin::recenter_recruit_list(
+    const cv::Mat& image,
+    RecruitCheck* check,
+    cv::Mat* stationary_page)
 {
-    if (!verified_recruit_swipe_hope(image, check)) {
+    if (!verified_recruit_swipe_hope(image, check, stationary_page)) {
         return false;
     }
     LogInfo << "Recruit list recenter from interior";
@@ -958,6 +983,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     std::unordered_set<std::string> pre_oper_names;
     bool has_been_same = false;
     int recenter_count = 0;
+    cv::Mat stationary_page;
     const bool guarded = m_config->get_theme() == RoguelikeTheme::JieGarden && m_config->sidecar.macro_active();
     const std::string flag_task = guarded ? GuardedRecruitFlag : "RoguelikeRecruitOcrFlag";
     std::unordered_map<std::string, Point> previous_positions;
@@ -985,6 +1011,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
 
         int max_oper_x = 700;
         bool recenter = false;
+        bool native_later_page = false;
         // 只处理识别成功的情况，失败(无任何结果)时继续滑动
         if (analyzer.analyze(flag_task)) {
             const auto& chars = analyzer.get_result();
@@ -1062,17 +1089,24 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                 }
             }
             if (stationary) {
-                if (has_been_same) {
+                // A swipe can be swallowed even in the middle of the panel. Only retry
+                // MAA's own target if every visible card is known to follow its page.
+                native_later_page =
+                    check && !check->proposal && is_rtl && !oper_names.empty() && oper_names.size() == chars.size() &&
+                    std::ranges::all_of(oper_names, [&](const auto& name) {
+                        auto page = check->pages.find(name);
+                        return page != check->pages.end() && page->second.first > check->target.page_index;
+                    });
+                if (has_been_same && (!native_later_page || stationary_page.empty() || recenter_count != 1)) {
                     Log.trace(__FUNCTION__, "| Oper list not changed for three times, stop swiping");
                     break;
                 }
-                else {
-                    has_been_same = true;
-                    recenter = check && is_rtl;
-                }
+                has_been_same = true;
+                recenter = check && is_rtl;
             }
             else {
                 has_been_same = false;
+                stationary_page.release();
                 pre_oper_names = std::move(oper_names);
             }
         }
@@ -1087,7 +1121,8 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             break;
         }
         if (recenter) {
-            if (recenter_count >= 2 || !recenter_recruit_list(image, check)) {
+            if (recenter_count >= 2 ||
+                !recenter_recruit_list(image, check, native_later_page ? &stationary_page : nullptr)) {
                 return false;
             }
             ++recenter_count;

@@ -64,8 +64,9 @@ private:
     static bool recruit_price_visible(const cv::Mat& image, bool first_column = false);
     static bool
         same_recruit_rank(const cv::Mat& frame, const cv::Mat& sample, const battle::roguelike::Recruitment& card);
-    std::optional<int> verified_recruit_swipe_hope(const cv::Mat& image, RecruitCheck* check);
-    bool recenter_recruit_list(const cv::Mat& image, RecruitCheck* check);
+    std::optional<int>
+        verified_recruit_swipe_hope(const cv::Mat& image, RecruitCheck* check, cv::Mat* stationary_page = nullptr);
+    bool recenter_recruit_list(const cv::Mat& image, RecruitCheck* check, cv::Mat* stationary_page = nullptr);
     bool recruit_appointed_char(const std::string& char_name, bool is_rtl = false, RecruitCheck* check = nullptr);
     std::optional<battle::roguelike::Recruitment> stable_recruit_target(
         const cv::Mat& image,
