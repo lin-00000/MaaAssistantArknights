@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           show-progress: false
+          fetch-depth: 2
 
       - name: Fetch submodules
         shell: bash
@@ -67,11 +68,20 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
             -DMAADEPS_TRIPLET=maa-x64-windows -DMAA_HASH_VERSION=${{ github.sha }} ^
             -DBUILD_WPF_GUI=OFF -DBUILD_DEBUG_DEMO=OFF -DBUILD_RESOURCE_UPDATER=OFF || exit /b 1
+          pwsh -NoProfile -File .github\scripts\maacore-priority.ps1
+          if errorlevel 1 (
+            echo priority_failed=true>> "%GITHUB_OUTPUT%"
+            exit /b 1
+          )
           cmake --build cached-build --config RelWithDebInfo --target MaaCore --parallel %NUMBER_OF_PROCESSORS%
           set "BUILD_EXIT=%ERRORLEVEL%"
           sccache --show-stats
           if not "%BUILD_EXIT%" == "0" exit /b %BUILD_EXIT%
           if not exist cached-build\bin\RelWithDebInfo\MaaCore.dll exit /b 1
+
+      - name: Stop on priority compile errors
+        if: steps.cached.outputs.priority_failed == 'true'
+        run: exit 1
 
       - name: Configure MaaCore
         if: steps.cached.outcome != 'success'
