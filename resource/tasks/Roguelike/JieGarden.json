@@ -18,7 +18,16 @@
     "JieGarden@StartExplore@Roguelike@RecruitOther": {
         "template": "JieGarden@Roguelike@Recruit.png"
     },
-    "JieGarden@StartExplore@Roguelike@RecruitWithoutButton": {},
+    "JieGarden@StartExplore@Roguelike@RecruitWithoutButton": {
+        "next": [
+            "JieGarden@StartExplore@Roguelike@RecruitSkip",
+            "JieGarden@StartExplore@Roguelike@RecruitOther",
+            "JieGarden@Roguelike@EnterAfterRecruit",
+            "JieGarden@Roguelike@NextLevel",
+            "JieGarden@Roguelike@NextLevel#next",
+            "JieGarden@StartExplore@Roguelike@RecruitWithoutButton"
+        ]
+    },
     "JieGarden@Roguelike@Abandon": {
         "crop_doc": {
             "roi": [1067, 255, 159, 154],
@@ -914,6 +923,7 @@
     },
     "JieGarden@Roguelike@RecruitWithoutButton": {
         "next": [
+            "JieGarden@Roguelike@RecruitSkip",
             "JieGarden@Roguelike@RecruitOther",
             "JieGarden@Roguelike@TraderRandomShopping",
             "JieGarden@Roguelike@StageTraderLeave",

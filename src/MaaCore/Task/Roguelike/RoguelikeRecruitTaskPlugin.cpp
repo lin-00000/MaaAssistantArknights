@@ -487,6 +487,13 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         }
         pre_oper_names = std::move(oper_names);
 
+        // Keep the last enumerated page under the guarded decision. An extra swipe
+        // would invalidate its page check and start the return search one page too far.
+        // Preserve the original page count used to choose the search direction.
+        if (guarded && i + 1 == SwipeTimes) {
+            continue;
+        }
+
         // 向右滑动
         Log.trace(__FUNCTION__, "| Page", i, "oper count:", oper_count, "- continue swiping");
         slowly_swipe(false, max_oper_x - 200);
@@ -685,7 +692,10 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
     bool start_with_elite_two = m_config->get_start_with_elite_two();
     bool only_start_with_elite_two = m_config->get_only_start_with_elite_two();
 
-    for (; i != SwipeTimes; ++i) {
+    // A guarded search must examine the result of its final swipe. Reuse all
+    // identity, price, hope, page and deadline checks without issuing another swipe.
+    const int last_read = check && SwipeTimes > 0 ? SwipeTimes : SwipeTimes - 1;
+    for (; i <= last_read; ++i) {
         if (need_exit()) {
             return false;
         }
@@ -771,6 +781,9 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
             }
         }
 
+        if (i == SwipeTimes) {
+            break;
+        }
         // 没识别到目标干员，可能不在这一页，继续划动
         if (is_rtl) {
             slowly_swipe(true);
