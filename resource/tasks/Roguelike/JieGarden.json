@@ -622,7 +622,18 @@
         "text": ["确认秉烛"],
         "fullMatch": true,
         "roi": [1030, 630, 250, 87],
-        "next": ["JieGarden@Roguelike@EncounterResultClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "next": [
+            "JieGarden@Roguelike@EncounterContinuationCandleClose",
+            "JieGarden@Roguelike@EncounterContinuationMap"
+        ],
+        "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
+    },
+    "JieGarden@Roguelike@EncounterContinuationCandleClose": {
+        "baseTask": "JieGarden@Roguelike@EncounterResultClose",
+        "template": "JieGarden@Roguelike@CloseEvent.png",
+        "action": "DoNothing",
+        "postDelay": 500,
+        "next": ["JieGarden@Roguelike@EncounterContinuationMap"],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@EncounterHistoryV3": {
@@ -635,7 +646,11 @@
         "text": ["稍作努力"],
         "fullMatch": true,
         "roi": [820, 230, 460, 120],
-        "next": ["JieGarden@Roguelike@EncounterHistoryOptionConfirm", "JieGarden@HistoryV3@Roguelike@ChooseOper", "JieGarden@Roguelike@EncounterHistoryVoucher"],
+        "next": [
+            "JieGarden@Roguelike@EncounterHistoryOptionConfirm",
+            "JieGarden@HistoryV3@Roguelike@ChooseOper",
+            "JieGarden@Roguelike@EncounterHistoryVoucher"
+        ],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@EncounterHistoryOptionConfirm": {
@@ -659,7 +674,10 @@
         "action": "DoNothing",
         "template": "JieGarden@Roguelike@ChooseOperConfirm.png",
         "roi": [1031, 606, 249, 114],
-        "next": ["JieGarden@Roguelike@EncounterHistoryGiveUpConfirm", "JieGarden@Roguelike@EncounterHistoryRecruitConfirm"],
+        "next": [
+            "JieGarden@Roguelike@EncounterHistoryGiveUpConfirm",
+            "JieGarden@Roguelike@EncounterHistoryRecruitConfirm"
+        ],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@EncounterHistoryRecruitConfirm": {
@@ -667,7 +685,12 @@
         "roi": [1031, 606, 249, 114],
         "action": "ClickSelf",
         "postDelay": 500,
-        "next": ["JieGarden@Roguelike@EncounterHistoryGiveUpConfirm", "JieGarden@Roguelike@EncounterHistoryRecruitSkip", "JieGarden@Roguelike@EncounterContinuationHistoryClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "next": [
+            "JieGarden@Roguelike@EncounterHistoryGiveUpConfirm",
+            "JieGarden@Roguelike@EncounterHistoryRecruitSkip",
+            "JieGarden@Roguelike@EncounterContinuationHistoryClose",
+            "JieGarden@Roguelike@EncounterContinuationMap"
+        ],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHistoryReveal"]
     },
     "JieGarden@Roguelike@EncounterHistoryGiveUpConfirm": {
@@ -675,7 +698,10 @@
         "roi": [613, 410, 424, 171],
         "action": "ClickSelf",
         "postDelay": 500,
-        "next": ["JieGarden@Roguelike@EncounterContinuationHistoryClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "next": [
+            "JieGarden@Roguelike@EncounterContinuationHistoryClose",
+            "JieGarden@Roguelike@EncounterContinuationMap"
+        ],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@EncounterHistoryRecruitSkip": {
@@ -683,14 +709,21 @@
         "roi": [900, 0, 380, 120],
         "action": "ClickSelf",
         "postDelay": 500,
-        "next": ["JieGarden@Roguelike@EncounterContinuationHistoryClose", "JieGarden@Roguelike@EncounterContinuationMap", "JieGarden@Roguelike@EncounterContinuationHistoryReveal"],
+        "next": [
+            "JieGarden@Roguelike@EncounterContinuationHistoryClose",
+            "JieGarden@Roguelike@EncounterContinuationMap",
+            "JieGarden@Roguelike@EncounterContinuationHistoryReveal"
+        ],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@EncounterContinuationHistoryReveal": {
         "algorithm": "JustReturn",
         "action": "DoNothing",
         "postDelay": 500,
-        "next": ["JieGarden@Roguelike@EncounterContinuationHistoryClose", "JieGarden@Roguelike@EncounterContinuationMap"],
+        "next": [
+            "JieGarden@Roguelike@EncounterContinuationHistoryClose",
+            "JieGarden@Roguelike@EncounterContinuationMap"
+        ],
         "onErrorNext": ["JieGarden@Roguelike@EncounterContinuationHold"]
     },
     "JieGarden@Roguelike@EncounterContinuationHistoryClose": {

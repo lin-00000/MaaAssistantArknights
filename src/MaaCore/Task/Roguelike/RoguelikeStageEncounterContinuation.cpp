@@ -38,7 +38,8 @@ static std::optional<Rect> text_rect(const cv::Mat& image, const Rect& roi, cons
 static bool matches_branch(const RoguelikeStageEncounterConfig::RoguelikeEvent& event)
 {
     return (event.name == "烛堂" && event.continuation_option == "借用司岁台库存" &&
-            event.continuation_handler == "CandleV1") ||
+            event.continuation_handler == "CandleV1" &&
+            Task.get("JieGarden@Roguelike@EncounterContinuationCandleClose")) ||
            (event.name == "百氏之乱" && event.continuation_option == "改换历史" &&
             event.continuation_handler == "HistoryV3" && Task.get("JieGarden@Roguelike@EncounterHistoryV3") &&
             Task.get("JieGarden@Roguelike@EncounterContinuationHistoryClose") &&
@@ -192,13 +193,33 @@ static std::optional<std::string> expanded_option_name(const cv::Mat& image, con
     return name;
 }
 
-static std::optional<Rect> history_close_button(const cv::Mat& image)
+static bool candle_epilogue(const cv::Mat& image)
 {
-    if (image.cols != 1280 || image.rows != 720) {
+    if (!text_rect(image, { 307, 483, 68, 45 }, "烛堂")) {
+        return false;
+    }
+    OCRer reader(image, { 307, 528, 365, 45 });
+    const auto lines = reader.analyze();
+    if (!lines || lines->size() != 1) {
+        return false;
+    }
+    // Punctuation at the end of a single OCR line is sometimes omitted.
+    std::string_view text = lines->front().text;
+    if (text.ends_with("。")) {
+        text.remove_suffix(std::string_view("。").size());
+    }
+    return text == "在注视了烛光许久后，你离开了这里" || text == "在注视了烛光许久后,你离开了这里";
+}
+
+static std::optional<Rect> epilogue_close_button(const cv::Mat& image, bool candle)
+{
+    if (image.cols != 1280 || image.rows != 720 || image.type() != CV_8UC3) {
         return std::nullopt;
     }
     Matcher check(image);
-    check.set_task_info("JieGarden@Roguelike@EncounterContinuationHistoryClose");
+    check.set_task_info(
+        candle ? "JieGarden@Roguelike@EncounterContinuationCandleClose"
+               : "JieGarden@Roguelike@EncounterContinuationHistoryClose");
     const auto hit = check.analyze();
     if (!hit) {
         return std::nullopt;
@@ -210,7 +231,8 @@ static std::optional<Rect> history_close_button(const cv::Mat& image)
     }
     cv::Mat white;
     cv::inRange(image(cv::Rect(r.x, r.y, r.width, r.height)), cv::Scalar::all(235), cv::Scalar::all(255), white);
-    if (cv::countNonZero(white) * 2 < r.width * r.height || !text_rect(image, { 307, 483, 120, 48 }, "百氏之乱")) {
+    if (cv::countNonZero(white) * 2 < r.width * r.height ||
+        !(candle ? candle_epilogue(image) : text_rect(image, { 307, 483, 120, 48 }, "百氏之乱").has_value())) {
         return std::nullopt;
     }
     return r;
@@ -604,23 +626,27 @@ bool asst::RoguelikeStageEncounterTaskPlugin::handle_continuation_page()
             hold_continuation("history_reward_page_unconfirmed");
         }
     }
-    else if (m_continuation_task.ends_with("HistoryClose")) {
+    else if (m_continuation_task.ends_with("HistoryClose") || m_continuation_task.ends_with("CandleClose")) {
+        const bool candle = m_continuation_task.ends_with("CandleClose");
         std::optional<Rect> previous;
         for (int i = 0; i < 9 && !need_exit(); ++i) {
             if (i && !sleep(350)) {
                 break;
             }
-            const auto button = jiegarden::history_close_button(i ? ctrler()->get_image() : image);
+            const auto button = jiegarden::epilogue_close_button(i ? ctrler()->get_image() : image, candle);
             if (button && previous && std::abs(button->x - previous->x) <= 2 &&
                 std::abs(button->y - previous->y) <= 2) {
                 if (need_exit() || !ctrler()->click(*button)) {
-                    hold_continuation("history_close_input_failed");
+                    hold_continuation(candle ? "candle_close_input_failed" : "history_close_input_failed");
+                }
+                else if (candle) {
+                    LogInfo << "Candle epilogue verified before close" << *button;
                 }
                 return true;
             }
             previous = button;
         }
-        hold_continuation("history_close_unconfirmed");
+        hold_continuation(candle ? "candle_close_unconfirmed" : "history_close_unconfirmed");
     }
     else if (m_continuation_task.ends_with("HistoryReveal")) {
         // No generic RecruitWithoutButton fallback. The next edges contain only the
