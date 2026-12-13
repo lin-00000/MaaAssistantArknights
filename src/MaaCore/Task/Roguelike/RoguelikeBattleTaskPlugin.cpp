@@ -640,9 +640,13 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
     if (!update_battle_hand(image, sample)) {
         return false;
     }
-    const bool dp_known = update_cost(image, image_prev);
     const bool diagnose = m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden;
-    const bool kills_known = update_kills(image, image_prev);
+    // Re-read counters on the native frame when sampling. An unchanged crop alone cannot
+    // distinguish a still-valid counter from a persistent OCR failure.
+    const bool probe_due = diagnose && BattleProbe::Clock::now() >= m_probe.next_log;
+    const cv::Mat previous = sample || probe_due ? cv::Mat() : image_prev;
+    const bool dp_known = update_cost(image, previous);
+    const bool kills_known = update_kills(image, previous);
     if (diagnose) {
         try {
             record_battle_probe(image, kills_known, dp_known);
