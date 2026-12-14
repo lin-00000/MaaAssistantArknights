@@ -96,7 +96,10 @@ bool asst::RoguelikeRecruitTaskPlugin::recenter_recruit_list(
     return ProcessTask(*this, { "JieGarden@Roguelike@RecruitRecenter" }).run();
 }
 
-bool asst::RoguelikeRecruitTaskPlugin::same_recruit_page(const cv::Mat& before, const cv::Mat& current)
+bool asst::RoguelikeRecruitTaskPlugin::same_recruit_page(
+    const cv::Mat& before,
+    const cv::Mat& current,
+    size_t expected_cards)
 {
     if (!recruit_page_visible(before) || !recruit_page_visible(current) || before.size() != current.size()) {
         return false;
@@ -119,6 +122,11 @@ bool asst::RoguelikeRecruitTaskPlugin::same_recruit_page(const cv::Mat& before, 
         return rows;
     };
     const auto original = cards(before);
+    if (expected_cards != 0 && (original.size() != expected_cards || std::ranges::any_of(original, [](const auto& row) {
+                                    return !std::get<5>(row).has_value();
+                                }))) {
+        return false;
+    }
     if (original != cards(current)) {
         return false;
     }
@@ -347,6 +355,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     const std::string flag_task = guarded ? GuardedRecruitFlag : "RoguelikeRecruitOcrFlag";
     std::optional<int> advance_hope;
     RecruitPages scanned_pages;
+    cv::Mat first_page;
+    size_t first_page_count = 0;
     bool temp_recruit_exist = false; // 检测是否存在临时招募
     auto image = ctrler()->get_image();
     Matcher temp_recruit_analyzer(image);
@@ -401,6 +411,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         std::unordered_set<std::string> oper_names;
         const auto& oper_list = analyzer.get_result();
         if (guarded) {
+            if (i == 0 && !oper_list.empty()) {
+                first_page = image.clone();
+                first_page_count = oper_list.size();
+            }
             // A single repeated name does not prove that an entire page stopped moving.
             const bool stalled =
                 (oper_list.size() == 4 || oper_list.size() == 8) && pre_oper_names.size() == oper_list.size() &&
@@ -777,7 +791,27 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     if (!ok && check.expired && !need_exit() && m_clicked_name.empty()) {
         // Only before input. Re-enter the stock locator once for MAA's own choice.
         LogInfo << "Recruitment override expired, locating native operator" << native->name;
-        if (i != 0) {
+        // A completed swipe sequence does not prove that the list moved. Only reuse a verified
+        // return to the first scan, before any locator gesture. Native targeting still uses fresh frames.
+        bool reuse_first_page = false;
+        if (i != 0 && !is_rtl && check.expired_at_entry && first_page_count != 0) {
+            const auto current = ctrler()->get_image();
+            if (!recruit_page_visible(current) || hope < 0 ||
+                sidecar_state(current, true).get("hud", "hope", -1) != hope) {
+                decision.execution(std::nullopt, false, std::nullopt, "page_or_hope_changed");
+                return stop_changed_recruit();
+            }
+            reuse_first_page = recruit_price_visible(first_page, true) && recruit_price_visible(current, true) &&
+                               same_recruit_page(first_page, current, first_page_count);
+        }
+        if (need_exit()) {
+            decision.execution(std::nullopt, false, std::nullopt, "no_card_clicked");
+            return false;
+        }
+        if (reuse_first_page) {
+            LogInfo << "Recruitment override expired on verified first page, reusing position";
+        }
+        else if (i != 0) {
             swipe_to_the_left_of_operlist(i + 1);
         }
         RecruitCheck fallback { *native, hope, nullptr, scanned_pages };
@@ -1005,6 +1039,7 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
         }
         if (check && check->proposal && check->proposal->expired()) {
             check->expired = true;
+            check->expired_at_entry = i == 0;
             return false;
         }
         RoguelikeRecruitImageAnalyzer analyzer(image);

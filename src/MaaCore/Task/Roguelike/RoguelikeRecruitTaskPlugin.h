@@ -58,6 +58,7 @@ private:
         const SidecarClient::MacroDecision* proposal;
         const RecruitPages& pages;
         bool expired = false;
+        bool expired_at_entry = false;
     };
 
     inline static const std::string GuardedRecruitFlag = "JieGarden@Roguelike@RecruitOcrFlag";
@@ -74,7 +75,7 @@ private:
         const battle::roguelike::Recruitment& expected,
         RecruitCheck* check = nullptr);
     static bool recruit_page_visible(const cv::Mat& image);
-    static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current);
+    static bool same_recruit_page(const cv::Mat& before, const cv::Mat& current, size_t expected_cards = 0);
     bool stop_changed_recruit();
     std::string m_clicked_name;
     bool m_click_sent = false;
