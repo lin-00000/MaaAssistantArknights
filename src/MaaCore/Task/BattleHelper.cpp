@@ -304,6 +304,65 @@ bool asst::BattleHelper::has_play_triangle(const cv::Mat& image)
            *std::max_element(widths.begin() + 5, widths.end() - 5) >= 25 && !check_pause_button(image);
 }
 
+bool asst::BattleHelper::toggle_initial_hand_pause(cv::Mat& image, bool pause_requested)
+{
+    // Only the owner of an initial hand scan may toggle the game. A successful
+    // controller call alone does not establish which state the game reached.
+    const auto running = [this](const cv::Mat& frame) {
+        return frame.type() == CV_8UC3 && frame.cols == 1280 && frame.rows == 720 && check_pause_button(frame);
+    };
+    image = m_inst_helper.ctrler()->get_image();
+    if (m_inst_helper.need_exit() || (pause_requested ? !running(image) : !has_play_triangle(image))) {
+        return false;
+    }
+
+    if (!pause_requested) {
+        // The last card can still be selected. Clear it before touching the toggle.
+        if (!cancel_oper_selection() || m_inst_helper.need_exit()) {
+            return false;
+        }
+        image = m_inst_helper.ctrler()->get_image();
+        if (!has_play_triangle(image) || !m_inst_helper.sleep(120)) {
+            return false;
+        }
+        image = m_inst_helper.ctrler()->get_image();
+        if (!has_play_triangle(image)) {
+            return false;
+        }
+    }
+
+    const cv::Mat before = image.clone();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (m_inst_helper.need_exit() || !pause()) {
+            return false;
+        }
+        bool unchanged = true;
+        for (int sample = 0; sample < 6; ++sample) {
+            if (!m_inst_helper.sleep(150)) {
+                return false;
+            }
+            image = m_inst_helper.ctrler()->get_image();
+            if (m_inst_helper.need_exit()) {
+                return false;
+            }
+            const bool paused = has_play_triangle(image);
+            const bool playing = !paused && running(image);
+            if (pause_requested ? paused : playing) {
+                LogInfo << "Initial hand scan state confirmed" << (paused ? "paused" : "running") << attempt;
+                return true;
+            }
+            // Never retry across an ambiguous observation. On resume require the
+            // full paused screen, including the hand and speed, to remain identical.
+            unchanged = unchanged && (pause_requested ? playing : paused && cv::norm(before, image, cv::NORM_INF) == 0);
+        }
+        if (!unchanged || attempt != 0) {
+            break;
+        }
+        LogInfo << "Initial hand scan toggle unchanged, retrying once" << (pause_requested ? "pause" : "resume");
+    }
+    return false;
+}
+
 bool asst::BattleHelper::update_deployment(
     bool init,
     const cv::Mat& reusable,
@@ -341,24 +400,30 @@ bool asst::BattleHelper::update_deployment(
     const auto old_deployment_opers = std::move(m_cur_deployment_opers);
 
     if (!update_deployment_(oper_result_opt->deployment, old_deployment_opers, false)) {
+        const bool guarded_start = init && verify_hand_pause;
         if (verify_hand_pause && !check_pause_button(image)) {
             Log.info("Hand scan skipped: running state not confirmed");
             m_cur_deployment_opers.clear();
-            return check_in_battle(image);
+            return !init && check_in_battle(image);
         }
-        // 发现未知干员，暂停游戏后再重新识别干员
-        do {
-            pause();
-            // 在刚进入游戏的时候（画面刚刚完全亮起来的时候），点暂停是没反应的
-            // 所以这里一直点，直到真的点上了为止
-            if (!init || !check_pause_button()) {
-                break;
+        if (guarded_start) {
+            if (!toggle_initial_hand_pause(image, true)) {
+                return false;
             }
-            std::this_thread::yield();
-        } while (!m_inst_helper.need_exit());
-
-        // 重新截图
-        image = m_inst_helper.ctrler()->get_image();
+        }
+        else {
+            // 发现未知干员，暂停游戏后再重新识别干员
+            do {
+                pause();
+                // 在刚进入游戏的时候（画面刚刚完全亮起来的时候），点暂停是没反应的
+                // 所以这里一直点，直到真的点上了为止
+                if (!init || !check_pause_button()) {
+                    break;
+                }
+                std::this_thread::yield();
+            } while (!m_inst_helper.need_exit());
+            image = m_inst_helper.ctrler()->get_image();
+        }
 
         // 如果需要停止任务或者已经不在战斗中，则退出；否则默认之后的操作一直都在战斗中
         if (m_inst_helper.need_exit() || !check_in_battle(image)) {
@@ -380,15 +445,22 @@ bool asst::BattleHelper::update_deployment(
         }
         const bool entered_pause = !verify_hand_pause || has_play_triangle(image);
         update_deployment_(oper_result_opt->deployment, old_deployment_opers, true);
-        if (!verify_hand_pause ||
-            (entered_pause && !m_inst_helper.need_exit() && has_play_triangle(m_inst_helper.ctrler()->get_image()))) {
-            pause();
+        if (guarded_start) {
+            if (!entered_pause || !toggle_initial_hand_pause(image, false)) {
+                return false;
+            }
         }
         else {
-            Log.info("Hand scan skipped resume: no confirmed pause pair");
+            if (!verify_hand_pause || (entered_pause && !m_inst_helper.need_exit() &&
+                                       has_play_triangle(m_inst_helper.ctrler()->get_image()))) {
+                pause();
+            }
+            else {
+                Log.info("Hand scan skipped resume: no confirmed pause pair");
+            }
+            cancel_oper_selection();
+            image = m_inst_helper.ctrler()->get_image();
         }
-        cancel_oper_selection();
-        image = m_inst_helper.ctrler()->get_image();
     }
 
     if (init) {

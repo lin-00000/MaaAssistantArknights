@@ -127,8 +127,17 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
         Log.info("Resumed matching paused battle", stage);
     }
 
-    if (!update_deployment(true)) {
+    const bool guarded_start = m_config->sidecar.enabled() && m_config->get_theme() == RoguelikeTheme::JieGarden;
+    if (!update_deployment(true, {}, false, guarded_start)) {
         Log.error("update deployment failed");
+        if (guarded_start && !need_exit()) {
+            LogWarn << "Initial hand scan failed, holding battle before speed and deployment";
+            m_task_ptr->set_enable(false);
+            auto info = basic_info_with_what("RoguelikeBattleStopped");
+            info["details"]["reason"] = "initial_hand_unverified";
+            callback(AsstMsg::SubTaskExtraInfo, info);
+            return true;
+        }
         if (resuming) {
             return hold();
         }

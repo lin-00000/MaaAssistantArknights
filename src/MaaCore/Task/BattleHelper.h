@@ -162,6 +162,8 @@ protected:
     std::map<Point, battle::OperNameTag> m_used_tiles;        // 已占用的格子, <坐标> -> <实际职业,名称>
 
 private:
+    bool toggle_initial_hand_pause(cv::Mat& image, bool pause_requested);
+
     InstHelper m_inst_helper;
 };
 } // namespace asst
